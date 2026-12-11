@@ -97,13 +97,24 @@ if [ ! -f "$CFG" ] && [ -f "$CC_HOME/mcp.txt" ]; then
 fi
 if [ ! -f "$CFG" ]; then
     cat > "$CFG" <<'EOF'
-# CC Terminal 配置（每次启动读取）
-# 权限模式：normal = 普通（有审批）；bypass = 跳过所有权限确认（危险）
+# Claude Code 配置（每次启动读取，改完重启 App 生效）
+
+# 1) 中转地址（Anthropic 兼容，https:// 开头）
+URL:
+
+# 2) API key
+API key:
+
+# 3) 模型名称，最多 4 个，每行一个
+模型名称:
+
+# 4) 权限：normal = 普通（有审批）；bypass = 跳过所有确认（危险）
 权限: normal
 
 [mcp]
-# 一行一个 MCP 服务器：名称 | 地址 | token(可选)
-# 例：my-tools | https://example.com/mcp | sk-xxxx
+# 外部 MCP 服务器（可选）
+# 写法一：名称 | 地址 | token(可选)
+# 写法二：名称一行、地址一行
 EOF
 fi
 "$PREFIX/bin/cc-api" '/claude-sync' >/dev/null 2>&1 || true
@@ -207,8 +218,10 @@ in-app confirmation.
 When the built-in MCP server is available, the same capabilities also appear as
 tools named `mcp__cc_android__*`; prefer those when they are listed.
 
-Unified config: `/storage/emulated/0/CC/claude配置.txt` holds the permission mode
-(`权限: normal|bypass`) and `[mcp]` servers; it is re-read on every launch.
+Unified config: `/storage/emulated/0/CC/claude配置.txt` is re-read on every launch.
+It holds `URL:`, `API key:`, up to four model names under `模型名称:`, the
+permission mode (`权限: normal|bypass`) and the `[mcp]` server list. Filling URL
+and API key there writes Claude Code's settings automatically.
 EOF
 }
 

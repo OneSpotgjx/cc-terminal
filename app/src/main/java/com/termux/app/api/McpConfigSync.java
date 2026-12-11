@@ -46,6 +46,15 @@ public final class McpConfigSync {
     private static final Pattern MODE_LINE = Pattern.compile(
             "^(?:权限|权限模式|permission|mode)\\s*[:=：]\\s*(.+)$",
             Pattern.CASE_INSENSITIVE);
+    private static final Pattern URL_LINE = Pattern.compile(
+            "^(?:url|base\\s*url|base_url|地址|接口地址)\\s*[:：]\\s*(.*)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern KEY_LINE = Pattern.compile(
+            "^(?:api\\s*key|apikey|token|密钥|api\\s*密钥)\\s*[:：]\\s*(.*)$",
+            Pattern.CASE_INSENSITIVE);
+    private static final Pattern MODELS_LINE = Pattern.compile(
+            "^(?:模型名称|模型|models?|model)\\s*[:：]\\s*(.*)$",
+            Pattern.CASE_INSENSITIVE);
 
     private McpConfigSync() {}
 
@@ -63,48 +72,80 @@ public final class McpConfigSync {
 
         Map<String, JSONObject> servers = new LinkedHashMap<>();
         String mode = "normal";
+        String baseUrl = "";
+        String apiToken = "";
+        List<String> models = new ArrayList<>();
         boolean inMcp = true;
+        boolean collectingModels = false;
+        String pendingName = null;
         int skipped = 0;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 new FileInputStream(source), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
                 line = line.replace("﻿", "").trim();
-                if (line.isEmpty() || line.startsWith("#")) continue;
+                if (line.isEmpty()) {
+                    collectingModels = false;
+                    pendingName = null;
+                    continue;
+                }
+                if (line.startsWith("#")) continue;
                 if (line.startsWith("[") && line.endsWith("]")) {
                     String section = line.substring(1, line.length() - 1).toLowerCase();
                     inMcp = section.contains("mcp");
+                    collectingModels = false;
+                    pendingName = null;
                     continue;
                 }
                 Matcher modeMatcher = MODE_LINE.matcher(line);
                 if (modeMatcher.matches()) {
                     mode = normalizeMode(modeMatcher.group(1).trim());
+                    collectingModels = false;
                     continue;
                 }
-                if (!inMcp) continue;
-                String[] parts = line.split("\\|", -1);
-                if (parts.length < 2) {
-                    skipped++;
+                Matcher urlMatcher = URL_LINE.matcher(line);
+                if (urlMatcher.matches()) {
+                    baseUrl = urlMatcher.group(1).trim();
+                    collectingModels = false;
                     continue;
                 }
-                String name = sanitize(parts[0].trim());
-                String url = parts[1].trim();
-                String token = parts.length > 2 ? parts[2].trim() : "";
-                if (name.isEmpty() || !isHttpUrl(url)) {
-                    skipped++;
+                Matcher keyMatcher = KEY_LINE.matcher(line);
+                if (keyMatcher.matches()) {
+                    apiToken = keyMatcher.group(1).trim();
+                    collectingModels = false;
                     continue;
                 }
-                JSONObject server = new JSONObject();
-                server.put("type", "http");
-                server.put("url", url);
-                if (!token.isEmpty()) {
-                    JSONObject headers = new JSONObject();
-                    headers.put("Authorization", "Bearer " + token);
-                    server.put("headers", headers);
+                Matcher modelMatcher = MODELS_LINE.matcher(line);
+                if (modelMatcher.matches()) {
+                    String first = modelMatcher.group(1).trim();
+                    if (!first.isEmpty() && models.size() < 4) models.add(first);
+                    collectingModels = true;
+                    continue;
                 }
-                servers.put(name, server);
+                if (collectingModels && models.size() < 4) {
+                    models.add(line);
+                    continue;
+                }
+                if (inMcp) {
+                    if (line.contains("|")) {
+                        String[] parts = line.split("\\|", -1);
+                        putServer(servers, parts[0].trim(),
+                                parts[1].trim(), parts.length > 2 ? parts[2].trim() : "");
+                        pendingName = null;
+                    } else if (isHttpUrl(line)) {
+                        if (pendingName != null) putServer(servers, pendingName, line, "");
+                        pendingName = null;
+                    } else {
+                        pendingName = line;
+                    }
+                    continue;
+                }
+                skipped++;
             }
         }
+
+        boolean apiConfigured = !baseUrl.isEmpty() && !apiToken.isEmpty();
+        if (apiConfigured) writeClaudeSettings(context, baseUrl, apiToken, models);
 
         List<String> remove = new ArrayList<>();
         for (String previous : readManaged()) {
@@ -139,6 +180,8 @@ public final class McpConfigSync {
                 .put("source", source.getAbsolutePath())
                 .put("found", true)
                 .put("mode", mode)
+                .put("api_configured", apiConfigured)
+                .put("models", models.size())
                 .put("servers", servers.size())
                 .put("removed", remove.size())
                 .put("skipped", skipped)
@@ -147,6 +190,78 @@ public final class McpConfigSync {
         Log.i(TAG, "Applied config: mode=" + mode + ", servers=" + servers.size()
                 + ", removed=" + remove.size() + ", files=" + written);
         return result;
+    }
+
+    private static void putServer(Map<String, JSONObject> servers, String rawName,
+                                  String url, String token) throws Exception {
+        String name = sanitize(rawName);
+        if (name.isEmpty() || !isHttpUrl(url)) return;
+        JSONObject server = new JSONObject();
+        server.put("type", "http");
+        server.put("url", url);
+        if (!token.isEmpty()) {
+            JSONObject headers = new JSONObject();
+            headers.put("Authorization", "Bearer " + token);
+            server.put("headers", headers);
+        }
+        servers.put(name, server);
+    }
+
+    private static void writeClaudeSettings(Context context, String baseUrl, String token,
+                                            List<String> models) throws Exception {
+        File file = new File("/storage/emulated/0/CC/.claude/settings.json");
+        JSONObject root = new JSONObject();
+        if (file.isFile()) {
+            String existing = readFile(file).trim();
+            if (!existing.isEmpty()) {
+                try {
+                    root = new JSONObject(existing);
+                } catch (Exception e) {
+                    Log.e(TAG, "Existing settings.json is not valid JSON", e);
+                }
+            }
+        }
+        JSONObject env = root.optJSONObject("env");
+        if (env == null) env = new JSONObject();
+        env.put("ANTHROPIC_BASE_URL", baseUrl);
+        env.put("ANTHROPIC_AUTH_TOKEN", token);
+        env.remove("ANTHROPIC_DEFAULT_SONNET_MODEL");
+        env.remove("ANTHROPIC_DEFAULT_OPUS_MODEL");
+        env.remove("ANTHROPIC_DEFAULT_HAIKU_MODEL");
+        if (!models.isEmpty()) {
+            env.put("ANTHROPIC_MODEL", models.get(0));
+            String[] aliases = {
+                    "ANTHROPIC_DEFAULT_SONNET_MODEL",
+                    "ANTHROPIC_DEFAULT_OPUS_MODEL",
+                    "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+            };
+            for (int i = 1; i < models.size() && i <= aliases.length; i++) {
+                env.put(aliases[i - 1], models.get(i));
+            }
+        }
+        root.put("env", env);
+        if (!root.has("permissions")) {
+            JSONObject permissions = new JSONObject();
+            permissions.put("defaultMode", "acceptEdits");
+            root.put("permissions", permissions);
+        }
+
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IllegalStateException("cannot create " + parent);
+        }
+        File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.delete();
+            throw new IllegalStateException("cannot replace " + file);
+        }
+        try {
+            android.system.Os.chmod(file.getAbsolutePath(), 0600);
+        } catch (Exception ignored) {
+        }
     }
 
     private static String normalizeMode(String raw) {
