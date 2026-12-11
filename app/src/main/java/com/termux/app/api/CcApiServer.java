@@ -202,6 +202,7 @@ public final class CcApiServer {
             case "/vibrate":
                 return vibrate(opt(q, "ms", "200"));
             case "/mcp-sync":
+            case "/claude-sync":
                 return McpConfigSync.sync(app);
             case "/help":
                 return ok().put("endpoints", new JSONArray(new String[]{

@@ -73,7 +73,7 @@ PREFIX=$(dirname "$SELF")
 TOKEN_FILE="$PREFIX/../cc-api.token"
 if [ "$#" -eq 0 ]; then
   echo "usage: cc-api '/path?query'"
-  echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate /mcp-sync /help"
+  echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate /claude-sync /help"
   exit 1
 fi
 TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
@@ -83,17 +83,30 @@ API
     chmod 700 "$PREFIX/bin/cc-api" 2>/dev/null
 fi
 
-# MCP servers are configured by editing a plain text file; the app merges it
-# into Claude Code's config on every launch.
-if [ ! -f "$CC_HOME/mcp.txt" ]; then
-    cat > "$CC_HOME/mcp.txt" <<'EOF'
-# CC Terminal MCP 服务器配置（一行一个）
-# 格式：名称 | 地址 | token(可选)
+# Unified user configuration: permission mode plus MCP servers, re-read on
+# every launch.
+CFG="$CC_HOME/claude配置.txt"
+if [ ! -f "$CFG" ] && [ -f "$CC_HOME/mcp.txt" ]; then
+    {
+        echo '# 从 mcp.txt 迁移'
+        echo '权限: normal'
+        echo
+        echo '[mcp]'
+        cat "$CC_HOME/mcp.txt"
+    } > "$CFG"
+fi
+if [ ! -f "$CFG" ]; then
+    cat > "$CFG" <<'EOF'
+# CC Terminal 配置（每次启动读取）
+# 权限模式：normal = 普通（有审批）；bypass = 跳过所有权限确认（危险）
+权限: normal
+
+[mcp]
+# 一行一个 MCP 服务器：名称 | 地址 | token(可选)
 # 例：my-tools | https://example.com/mcp | sk-xxxx
-# 以 # 开头的行会被忽略。保存后重新打开 App 生效。
 EOF
 fi
-"$PREFIX/bin/cc-api" '/mcp-sync' >/dev/null 2>&1 || true
+"$PREFIX/bin/cc-api" '/claude-sync' >/dev/null 2>&1 || true
 
 valid_json_text() {
     case "$1" in
@@ -178,7 +191,7 @@ seed_notes() {
 - `/help`：全部端点
 调用前先 `cc-api /ping` 确认桥在运行。参数需要 URL 编码。
 
-MCP 服务器配置在 `/storage/emulated/0/CC/mcp.txt`，格式 `名称 | 地址 | token(可选)`，每次启动自动合并。
+统一配置在 `/storage/emulated/0/CC/claude配置.txt`：`权限: normal|bypass` 控制权限模式，`[mcp]` 段一行一个 `名称 | 地址 | token(可选)`，每次启动自动读取。
 EOF
 }
 
@@ -195,6 +208,11 @@ start_claude() {
     fi
     cd "$CC_HOME/workspace" 2>/dev/null || cd "$HOME"
     echo "启动 Claude Code…（输入 /exit 退出）"
+    MODE=$(tr -d ' \r\n' < "$CC_HOME/.claude/.cc-permission-mode" 2>/dev/null)
+    if [ "$MODE" = "bypass" ]; then
+        echo "⚠️ 权限模式：bypass（跳过所有确认）"
+        exec "$PREFIX/bin/cc-claude" --permission-mode bypassPermissions "$@"
+    fi
     exec "$PREFIX/bin/cc-claude" "$@"
 }
 

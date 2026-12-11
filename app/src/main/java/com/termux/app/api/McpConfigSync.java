@@ -16,37 +16,54 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /**
- * Reads a plain-text MCP server list from shared storage and merges it into the
- * Claude Code user configuration, so users can add or remove HTTP MCP servers
- * by editing a file instead of running `claude mcp add`.
+ * Applies the unified user configuration file on every app start.
  *
- * Format, one server per line:
+ * Source: /storage/emulated/0/CC/claude配置.txt
+ *
+ *     # 权限模式：normal（普通，有审批）或 bypass（跳过所有权限确认，危险）
+ *     权限: normal
+ *
+ *     [mcp]
  *     name | https://host/mcp | optional-token
- * Lines starting with # are comments. The token, when present, is sent as
- * `Authorization: Bearer <token>`.
  *
- * The file is authoritative for the servers it manages: a name recorded by a
- * previous sync but absent now is removed from the config. Servers added by
- * other tools (claude mcp add) are never touched.
+ * The MCP part is authoritative for the servers it manages: a name recorded by
+ * a previous sync but absent now is removed from the config. Servers added by
+ * other tools are never touched. The permission mode is written to a small
+ * marker file the launcher reads before starting Claude Code.
  */
 public final class McpConfigSync {
 
     private static final String TAG = "McpConfigSync";
-    public static final String SOURCE = "/storage/emulated/0/CC/mcp.txt";
+    public static final String SOURCE = "/storage/emulated/0/CC/claude配置.txt";
+    public static final String LEGACY = "/storage/emulated/0/CC/mcp.txt";
     private static final String MANAGED = "/storage/emulated/0/CC/.claude/.cc-mcp-managed.json";
+    public static final String MODE_FILE = "/storage/emulated/0/CC/.claude/.cc-permission-mode";
+
+    private static final Pattern MODE_LINE = Pattern.compile(
+            "^(?:权限|权限模式|permission|mode)\\s*[:=：]\\s*(.+)$",
+            Pattern.CASE_INSENSITIVE);
 
     private McpConfigSync() {}
 
     public static JSONObject sync(Context context) throws Exception {
         File source = new File(SOURCE);
-        JSONObject result = new JSONObject().put("ok", true).put("source", SOURCE);
         if (!source.isFile()) {
-            return result.put("found", false);
+            File legacy = new File(LEGACY);
+            if (legacy.isFile()) {
+                source = legacy;
+            } else {
+                return new JSONObject().put("ok", true)
+                        .put("source", SOURCE).put("found", false);
+            }
         }
 
         Map<String, JSONObject> servers = new LinkedHashMap<>();
+        String mode = "normal";
+        boolean inMcp = true;
         int skipped = 0;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 new FileInputStream(source), StandardCharsets.UTF_8))) {
@@ -54,6 +71,17 @@ public final class McpConfigSync {
             while ((line = reader.readLine()) != null) {
                 line = line.replace("﻿", "").trim();
                 if (line.isEmpty() || line.startsWith("#")) continue;
+                if (line.startsWith("[") && line.endsWith("]")) {
+                    String section = line.substring(1, line.length() - 1).toLowerCase();
+                    inMcp = section.contains("mcp");
+                    continue;
+                }
+                Matcher modeMatcher = MODE_LINE.matcher(line);
+                if (modeMatcher.matches()) {
+                    mode = normalizeMode(modeMatcher.group(1).trim());
+                    continue;
+                }
+                if (!inMcp) continue;
                 String[] parts = line.split("\\|", -1);
                 if (parts.length < 2) {
                     skipped++;
@@ -98,16 +126,44 @@ public final class McpConfigSync {
             }
         }
         writeManaged(servers.keySet());
+        writeMode(mode);
 
-        result.put("found", true)
+        JSONObject result = new JSONObject().put("ok", true)
+                .put("source", source.getAbsolutePath())
+                .put("found", true)
+                .put("mode", mode)
                 .put("servers", servers.size())
                 .put("removed", remove.size())
                 .put("skipped", skipped)
                 .put("files_written", written)
                 .put("names", new JSONArray(servers.keySet()));
-        Log.i(TAG, "Synced " + servers.size() + " MCP servers, removed " + remove.size()
-                + ", into " + written + " config files");
+        Log.i(TAG, "Applied config: mode=" + mode + ", servers=" + servers.size()
+                + ", removed=" + remove.size() + ", files=" + written);
         return result;
+    }
+
+    private static String normalizeMode(String raw) {
+        String value = raw.toLowerCase();
+        if (value.contains("bypass") || value.contains("绕过") || value.contains("全权限")
+                || value.contains("skip") || value.contains("跳过")) {
+            return "bypass";
+        }
+        return "normal";
+    }
+
+    private static void writeMode(String mode) throws Exception {
+        File file = new File(MODE_FILE);
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IllegalStateException("cannot create " + parent);
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write((mode + "\n").getBytes(StandardCharsets.UTF_8));
+        }
+        try {
+            android.system.Os.chmod(file.getAbsolutePath(), 0600);
+        } catch (Exception ignored) {
+        }
     }
 
     private static void mergeInto(File file, Map<String, JSONObject> servers,
