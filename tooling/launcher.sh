@@ -7,7 +7,11 @@ CC_HOME=/storage/emulated/0/CC
 CONF="$CC_HOME/.claude"
 
 storage_ok() {
-    [ -d /storage/emulated/0 ] && [ -w /storage/emulated/0 ]
+    [ -d /storage/emulated/0 ] || return 1
+    probe=/storage/emulated/0/.cc-terminal-write-test
+    ( : > "$probe" ) 2>/dev/null || return 1
+    rm -f "$probe" 2>/dev/null
+    return 0
 }
 
 request_storage() {
@@ -16,8 +20,9 @@ request_storage() {
         --es com.zzh.cc.app.reload_style storage \
         com.zzh.cc >/dev/null 2>&1
     i=0
-    while [ "$i" -lt 10 ]; do
+    while [ "$i" -lt 60 ]; do
         storage_ok && return 0
+        [ "$i" = 5 ] && echo "等待你在系统弹窗中允许“文件和媒体”权限…"
         sleep 1
         i=$((i + 1))
     done
