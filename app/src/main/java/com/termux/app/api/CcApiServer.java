@@ -1,5 +1,7 @@
 package com.termux.app.api;
 
+import android.Manifest;
+import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -10,7 +12,17 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.location.Location;
+import android.location.LocationListener;
+import android.location.LocationManager;
 import android.media.AudioManager;
+import android.media.MediaRecorder;
+import android.net.Uri;
+import android.os.Bundle;
+import android.os.Looper;
+import android.provider.ContactsContract;
+import android.provider.MediaStore;
+import android.telephony.SmsManager;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -23,6 +35,8 @@ import android.os.Vibrator;
 import android.util.DisplayMetrics;
 import android.util.Log;
 import android.widget.Toast;
+
+import androidx.core.content.FileProvider;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
@@ -43,6 +57,8 @@ import java.security.SecureRandom;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 /**
@@ -201,6 +217,18 @@ public final class CcApiServer {
                 return volume(q);
             case "/vibrate":
                 return vibrate(opt(q, "ms", "200"));
+            case "/location":
+                return location();
+            case "/record":
+                return record(q);
+            case "/camera":
+                return camera(q);
+            case "/contacts":
+                return contacts(q);
+            case "/sms":
+                return sms(q);
+            case "/call":
+                return call(q);
             case "/mcp-sync":
             case "/claude-sync":
                 return McpConfigSync.sync(app);
@@ -210,7 +238,10 @@ public final class CcApiServer {
                         "GET /notify?title=&text=", "GET /clipboard[?set=TEXT]",
                         "GET /toast?text=", "GET /share?text=", "GET /apps?filter=",
                         "GET /volume?stream=music&level=0-100", "GET /vibrate?ms=200",
-                        "GET /mcp-sync"}));
+                        "GET /location", "GET /record?seconds=10&file=",
+                        "GET /camera?file=", "GET /contacts?q=",
+                        "GET /sms?to=&text=", "GET /call?number=",
+                        "GET /claude-sync"}));
             default:
                 throw new ApiException(404, "unknown endpoint " + path);
         }
@@ -375,6 +406,170 @@ public final class CcApiServer {
             vibrator.vibrate(duration);
         }
         return ok();
+    }
+
+    private static JSONObject location() throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.ACCESS_FINE_LOCATION,
+                Manifest.permission.ACCESS_COARSE_LOCATION)) {
+            throw new ApiException(403, "location permission denied");
+        }
+        LocationManager manager = (LocationManager) app.getSystemService(Context.LOCATION_SERVICE);
+        if (manager == null) throw new ApiException(500, "location service unavailable");
+        String provider = manager.isProviderEnabled(LocationManager.GPS_PROVIDER)
+                ? LocationManager.GPS_PROVIDER : LocationManager.NETWORK_PROVIDER;
+        if (!manager.isProviderEnabled(provider)) throw new ApiException(503, "location providers disabled");
+
+        final CountDownLatch latch = new CountDownLatch(1);
+        final Location[] box = new Location[1];
+        LocationListener listener = new LocationListener() {
+            @Override
+            public void onLocationChanged(Location location) {
+                box[0] = location;
+                latch.countDown();
+            }
+
+            @Override
+            public void onStatusChanged(String provider, int status, Bundle extras) {}
+
+            @Override
+            public void onProviderEnabled(String provider) {}
+
+            @Override
+            public void onProviderDisabled(String provider) {}
+        };
+        manager.requestSingleUpdate(provider, listener, Looper.getMainLooper());
+        latch.await(20, TimeUnit.SECONDS);
+        Location location = box[0];
+        if (location == null) location = manager.getLastKnownLocation(provider);
+        if (location == null) throw new ApiException(504, "no location fix; enable GPS and retry");
+        return ok().put("latitude", location.getLatitude())
+                .put("longitude", location.getLongitude())
+                .put("accuracy", location.getAccuracy())
+                .put("provider", location.getProvider())
+                .put("time", location.getTime());
+    }
+
+    private static JSONObject record(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.RECORD_AUDIO)) {
+            throw new ApiException(403, "microphone permission denied");
+        }
+        int seconds;
+        try {
+            seconds = Integer.parseInt(opt(q, "seconds", "10"));
+        } catch (NumberFormatException e) {
+            seconds = 10;
+        }
+        seconds = Math.max(1, Math.min(60, seconds));
+        File out = outputFile("recordings", q.get("file"), ".m4a");
+        MediaRecorder recorder = null;
+        try {
+            recorder = new MediaRecorder();
+            recorder.setAudioSource(MediaRecorder.AudioSource.MIC);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
+            recorder.setOutputFile(out.getAbsolutePath());
+            recorder.prepare();
+            recorder.start();
+            Thread.sleep(seconds * 1000L);
+            recorder.stop();
+        } catch (Exception e) {
+            throw new ApiException(500, "recording failed: " + e.getMessage());
+        } finally {
+            if (recorder != null) {
+                try {
+                    recorder.release();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return ok().put("path", out.getAbsolutePath()).put("bytes", out.length()).put("seconds", seconds);
+    }
+
+    private static JSONObject camera(Map<String, String> q) throws Exception {
+        File out = outputFile("photos", q.get("file"), ".jpg");
+        Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".ccfiles", out);
+        Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        int result = UiBridge.startForResult(intent, 180);
+        if (result != Activity.RESULT_OK) throw new ApiException(408, "camera canceled or timed out");
+        if (!out.isFile()) throw new ApiException(500, "camera returned no file");
+        return ok().put("path", out.getAbsolutePath()).put("bytes", out.length());
+    }
+
+    private static JSONObject contacts(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.READ_CONTACTS)) {
+            throw new ApiException(403, "contacts permission denied");
+        }
+        String filter = opt(q, "q", "");
+        String selection = filter.isEmpty() ? null
+                : ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " LIKE ? OR "
+                + ContactsContract.CommonDataKinds.Phone.NUMBER + " LIKE ?";
+        String[] args = filter.isEmpty() ? null : new String[]{"%" + filter + "%", "%" + filter + "%"};
+        JSONArray list = new JSONArray();
+        try (android.database.Cursor cursor = app.getContentResolver().query(
+                ContactsContract.CommonDataKinds.Phone.CONTENT_URI,
+                new String[]{ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+                        ContactsContract.CommonDataKinds.Phone.NUMBER},
+                selection, args, ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME + " ASC")) {
+            while (cursor != null && cursor.moveToNext() && list.length() < 100) {
+                list.put(new JSONObject()
+                        .put("name", cursor.getString(0))
+                        .put("number", cursor.getString(1)));
+            }
+        }
+        return ok().put("count", list.length()).put("contacts", list);
+    }
+
+    private static JSONObject sms(Map<String, String> q) throws Exception {
+        String to = required(q, "to");
+        String text = required(q, "text");
+        if (!UiBridge.ensurePermissions(Manifest.permission.SEND_SMS)) {
+            throw new ApiException(403, "sms permission denied");
+        }
+        if (!UiBridge.confirm("发送短信", "发给 " + to + "：\n" + text)) {
+            throw new ApiException(403, "canceled by user");
+        }
+        SmsManager.getDefault().sendTextMessage(to, null, text, null, null);
+        return ok().put("to", to);
+    }
+
+    private static JSONObject call(Map<String, String> q) throws Exception {
+        String number = required(q, "number");
+        if (!UiBridge.ensurePermissions(Manifest.permission.CALL_PHONE)) {
+            throw new ApiException(403, "call permission denied");
+        }
+        if (!UiBridge.confirm("拨打电话", "拨打 " + number + "？")) {
+            throw new ApiException(403, "canceled by user");
+        }
+        Intent intent = new Intent(Intent.ACTION_CALL, Uri.parse("tel:" + Uri.encode(number)));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("number", number);
+    }
+
+    private static File outputFile(String subdir, String requested, String extension) {
+        File root = new File("/storage/emulated/0/CC");
+        File dir = new File(root, subdir);
+        if (!dir.isDirectory() && !dir.mkdirs()) {
+            throw new ApiException(500, "cannot create " + dir);
+        }
+        File file;
+        String name = requested == null ? "" : requested.trim();
+        if (name.isEmpty()) {
+            file = new File(dir, "cc-" + System.currentTimeMillis() + extension);
+        } else {
+            if (name.contains("..")) throw new ApiException(400, "invalid file name");
+            file = name.startsWith("/") ? new File(name) : new File(dir, name);
+            if (!file.getAbsolutePath().startsWith(root.getAbsolutePath() + "/")) {
+                throw new ApiException(400, "file must be under " + root);
+            }
+            File parent = file.getParentFile();
+            if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+                throw new ApiException(500, "cannot create " + parent);
+            }
+        }
+        return file;
     }
 
     private static String required(Map<String, String> q, String name) {

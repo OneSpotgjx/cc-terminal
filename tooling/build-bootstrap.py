@@ -57,7 +57,7 @@ if [ "$#" -eq 0 ]; then
 fi
 TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
 [ -n "$TOKEN" ] || { echo "cc-api: token missing; launch the app first" >&2; exit 1; }
-exec "$PREFIX/bin/curl" -sS -m 35 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"
+exec "$PREFIX/bin/curl" -sS -m 240 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"
 """
 
 DEFAULT_RESOLV = """nameserver 114.114.114.114

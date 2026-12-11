@@ -78,7 +78,7 @@ if [ "$#" -eq 0 ]; then
 fi
 TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
 [ -n "$TOKEN" ] || { echo "cc-api: token missing; launch the app first" >&2; exit 1; }
-exec "$PREFIX/bin/curl" -sS -m 35 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"
+exec "$PREFIX/bin/curl" -sS -m 240 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"
 API
     chmod 700 "$PREFIX/bin/cc-api" 2>/dev/null
 fi
@@ -187,6 +187,12 @@ seed_notes() {
 - `/apps?filter=...`：已安装应用列表
 - `/volume?stream=music&level=0-100`：音量
 - `/vibrate?ms=200`：振动
+- `/location`：定位
+- `/record?seconds=10`：录音
+- `/camera`：拍照（系统相机，需用户按快门）
+- `/contacts?q=`：通讯录
+- `/sms?to=&text=`：发短信（App 内确认）
+- `/call?number=`：拨号（App 内确认）
 - `/toast?text=...`：Toast
 - `/help`：全部端点
 调用前先 `cc-api /ping` 确认桥在运行。参数需要 URL 编码。
