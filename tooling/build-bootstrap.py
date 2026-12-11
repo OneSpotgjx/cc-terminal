@@ -45,6 +45,21 @@ exec "$PREFIX/bin/ld-linux-aarch64.so.1" \\
   "$PREFIX/bin/claude" "$@"
 """
 
+CC_API = """#!/system/bin/sh
+# Thin client for the app's loopback Android capability bridge.
+SELF=$(cd "$(dirname "$0")" && pwd)
+PREFIX=$(dirname "$SELF")
+TOKEN_FILE="$PREFIX/../cc-api.token"
+if [ "$#" -eq 0 ]; then
+  echo "usage: cc-api '/path?query'"
+  echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate /help"
+  exit 1
+fi
+TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
+[ -n "$TOKEN" ] || { echo "cc-api: token missing; launch the app first" >&2; exit 1; }
+exec "$PREFIX/bin/curl" -sS -m 35 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"
+"""
+
 DEFAULT_RESOLV = """nameserver 114.114.114.114
 nameserver 223.5.5.5
 options timeout:2 attempts:2
@@ -104,6 +119,11 @@ def main():
         with open(cc, "w") as f:
             f.write(CC_CLAUDE)
         os.chmod(cc, 0o700)
+
+        api = os.path.join(root, "bin", "cc-api")
+        with open(api, "w") as f:
+            f.write(CC_API)
+        os.chmod(api, 0o700)
 
         login = os.path.join(root, "bin", "login")
         shutil.copy2(args.launcher, login)

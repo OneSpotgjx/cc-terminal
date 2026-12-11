@@ -127,7 +127,29 @@ configured() {
         grep -q 'ANTHROPIC_BASE_URL' "$CONF/settings.json" 2>/dev/null
 }
 
+seed_notes() {
+    [ -f "$CONF/CLAUDE.md" ] && grep -q 'cc-api' "$CONF/CLAUDE.md" 2>/dev/null && return
+    cat >> "$CONF/CLAUDE.md" <<'EOF'
+
+## CC Terminal 手机能力
+你在一个独立的 Android 应用内运行（用户态 bionic + glibc 加载器）。
+用 `cc-api '/path?query=...'` 调用 Android 能力，token 由脚本自动读取，返回 JSON：
+- `/device`：型号、Android 版本、电量、充电状态、存储、屏幕
+- `/open?target=https://...` 或 `target=<包名>`：打开链接/应用
+- `/notify?title=...&text=...`：发通知
+- `/clipboard`：读剪贴板；`/clipboard?set=...`：写剪贴板
+- `/share?text=...`：系统分享
+- `/apps?filter=...`：已安装应用列表
+- `/volume?stream=music&level=0-100`：音量
+- `/vibrate?ms=200`：振动
+- `/toast?text=...`：Toast
+- `/help`：全部端点
+调用前先 `cc-api /ping` 确认桥在运行。参数需要 URL 编码。
+EOF
+}
+
 start_claude() {
+    seed_notes
     export CLAUDE_CONFIG_DIR="$CONF"
     export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL
     export DISABLE_AUTOUPDATER=1

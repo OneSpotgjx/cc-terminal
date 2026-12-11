@@ -26,6 +26,9 @@ public class TermuxApplication extends Application {
 
         Context context = getApplicationContext();
 
+        // Start the loopback bridge the bundled shell uses for Android capabilities.
+        com.termux.app.api.CcApiServer.start(context);
+
         // Set crash handler for the app
         TermuxCrashUtils.setDefaultCrashHandler(this);
 

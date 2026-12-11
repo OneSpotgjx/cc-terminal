@@ -1,0 +1,438 @@
+package com.termux.app.api;
+
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
+import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageManager;
+import android.media.AudioManager;
+import android.net.Uri;
+import android.os.BatteryManager;
+import android.os.Build;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.os.StatFs;
+import android.os.VibrationEffect;
+import android.os.Vibrator;
+import android.util.DisplayMetrics;
+import android.util.Log;
+import android.widget.Toast;
+
+import org.json.JSONArray;
+import org.json.JSONObject;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileWriter;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.ServerSocket;
+import java.net.Socket;
+import java.net.URI;
+import java.net.URLDecoder;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/**
+ * Loopback HTTP bridge that lets the bundled shell (and therefore the agent)
+ * use a small, explicit set of Android capabilities. Bound to 127.0.0.1 and
+ * gated by a token stored in the app's private files directory, so only a
+ * process running as this app's uid can call it.
+ */
+public final class CcApiServer {
+
+    private static final String TAG = "CcApiServer";
+    private static final int PORT = 28765;
+    private static final String TOKEN_FILE = "cc-api.token";
+    private static final String CHANNEL_ID = "cc-api";
+    private static final Handler MAIN = new Handler(Looper.getMainLooper());
+    private static final AtomicInteger NOTIFY_ID = new AtomicInteger(1);
+
+    private static volatile boolean started = false;
+    private static Context app;
+    private static String token;
+
+    private CcApiServer() {}
+
+    public static synchronized void start(Context context) {
+        if (started) return;
+        started = true;
+        app = context.getApplicationContext();
+        try {
+            token = loadOrCreateToken();
+        } catch (Exception e) {
+            Log.e(TAG, "Failed to prepare API token", e);
+            return;
+        }
+        Thread server = new Thread(() -> {
+            try (ServerSocket socket = new ServerSocket()) {
+                socket.setReuseAddress(true);
+                socket.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), PORT));
+                Log.i(TAG, "Listening on 127.0.0.1:" + PORT);
+                while (true) {
+                    Socket client = socket.accept();
+                    Thread worker = new Thread(() -> handle(client), "cc-api-conn");
+                    worker.setDaemon(true);
+                    worker.start();
+                }
+            } catch (Exception e) {
+                Log.e(TAG, "Server stopped", e);
+            }
+        }, "cc-api-server");
+        server.setDaemon(true);
+        server.start();
+    }
+
+    private static String loadOrCreateToken() throws Exception {
+        File file = new File(app.getFilesDir(), TOKEN_FILE);
+        if (file.isFile()) {
+            String existing = readFile(file).trim();
+            if (existing.length() >= 32) return existing;
+        }
+        byte[] random = new byte[24];
+        new SecureRandom().nextBytes(random);
+        StringBuilder builder = new StringBuilder();
+        for (byte b : random) builder.append(String.format("%02x", b));
+        String value = builder.toString();
+        try (FileWriter writer = new FileWriter(file)) {
+            writer.write(value);
+        }
+        try {
+            android.system.Os.chmod(file.getAbsolutePath(), 0600);
+        } catch (Exception ignored) {
+        }
+        return value;
+    }
+
+    private static String readFile(File file) throws Exception {
+        StringBuilder builder = new StringBuilder();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new java.io.FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) builder.append(line);
+        }
+        return builder.toString();
+    }
+
+    private static void handle(Socket socket) {
+        try (Socket client = socket) {
+            client.setSoTimeout(35000);
+            BufferedReader in = new BufferedReader(new InputStreamReader(
+                    client.getInputStream(), StandardCharsets.UTF_8));
+            OutputStream out = client.getOutputStream();
+
+            String requestLine = in.readLine();
+            if (requestLine == null || requestLine.isEmpty()) return;
+            String[] requestParts = requestLine.split(" ");
+            if (requestParts.length < 2) return;
+
+            String headerToken = null;
+            String line;
+            while ((line = in.readLine()) != null && !line.isEmpty()) {
+                int colon = line.indexOf(':');
+                if (colon > 0 && line.substring(0, colon).trim().equalsIgnoreCase("X-CC-Token")) {
+                    headerToken = line.substring(colon + 1).trim();
+                }
+            }
+
+            if (token == null || headerToken == null || !constantTimeEquals(token, headerToken)) {
+                respond(out, 403, error("invalid or missing X-CC-Token"));
+                return;
+            }
+
+            String target = requestParts[1];
+            URI uri = URI.create("http://127.0.0.1" + target);
+            String path = uri.getPath();
+            Map<String, String> query = parseQuery(uri.getRawQuery());
+
+            try {
+                JSONObject result = route(path, query);
+                respond(out, 200, result.toString());
+            } catch (ApiException e) {
+                respond(out, e.status, error(e.getMessage()));
+            } catch (Exception e) {
+                Log.e(TAG, "Request failed: " + target, e);
+                respond(out, 500, error(e.getClass().getSimpleName() + ": " + e.getMessage()));
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Connection failed", e);
+        }
+    }
+
+    private static boolean constantTimeEquals(String a, String b) {
+        if (a.length() != b.length()) return false;
+        int diff = 0;
+        for (int i = 0; i < a.length(); i++) diff |= a.charAt(i) ^ b.charAt(i);
+        return diff == 0;
+    }
+
+    private static JSONObject route(String path, Map<String, String> q) throws Exception {
+        if (path == null) throw new ApiException(400, "missing path");
+        switch (path) {
+            case "/ping":
+                return ok().put("port", PORT);
+            case "/device":
+                return device();
+            case "/open":
+                return open(required(q, "target"));
+            case "/notify":
+                return notifyUser(opt(q, "title", "CC Terminal"), required(q, "text"));
+            case "/clipboard":
+                return clipboard(q);
+            case "/toast":
+                return toast(required(q, "text"));
+            case "/share":
+                return share(required(q, "text"));
+            case "/apps":
+                return apps(opt(q, "filter", ""));
+            case "/volume":
+                return volume(q);
+            case "/vibrate":
+                return vibrate(opt(q, "ms", "200"));
+            case "/help":
+                return ok().put("endpoints", new JSONArray(new String[]{
+                        "GET /ping", "GET /device", "GET /open?target=URL|PACKAGE",
+                        "GET /notify?title=&text=", "GET /clipboard[?set=TEXT]",
+                        "GET /toast?text=", "GET /share?text=", "GET /apps?filter=",
+                        "GET /volume?stream=music&level=0-100", "GET /vibrate?ms=200"}));
+            default:
+                throw new ApiException(404, "unknown endpoint " + path);
+        }
+    }
+
+    private static JSONObject device() throws Exception {
+        JSONObject o = ok();
+        o.put("model", Build.MODEL);
+        o.put("brand", Build.BRAND);
+        o.put("manufacturer", Build.MANUFACTURER);
+        o.put("android", Build.VERSION.RELEASE);
+        o.put("sdk", Build.VERSION.SDK_INT);
+
+        BatteryManager battery = (BatteryManager) app.getSystemService(Context.BATTERY_SERVICE);
+        if (battery != null) {
+            o.put("battery", battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY));
+        }
+        Intent status = app.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+        if (status != null) {
+            int state = status.getIntExtra(BatteryManager.EXTRA_STATUS, -1);
+            o.put("charging", state == BatteryManager.BATTERY_STATUS_CHARGING
+                    || state == BatteryManager.BATTERY_STATUS_FULL);
+        }
+
+        StatFs data = new StatFs(Environment.getDataDirectory().getPath());
+        long total = data.getBlockCountLong() * data.getBlockSizeLong();
+        long free = data.getAvailableBlocksLong() * data.getBlockSizeLong();
+        o.put("storage_total", total);
+        o.put("storage_free", free);
+
+        DisplayMetrics metrics = app.getResources().getDisplayMetrics();
+        o.put("screen_width", metrics.widthPixels);
+        o.put("screen_height", metrics.heightPixels);
+        o.put("screen_density", metrics.densityDpi);
+        return o;
+    }
+
+    private static JSONObject open(String target) throws Exception {
+        Intent intent = null;
+        if (target.startsWith("http://") || target.startsWith("https://")
+                || target.startsWith("mailto:") || target.startsWith("tel:")) {
+            intent = new Intent(Intent.ACTION_VIEW, Uri.parse(target));
+        } else {
+            Intent launch = app.getPackageManager().getLaunchIntentForPackage(target);
+            if (launch != null) intent = launch;
+        }
+        if (intent == null) throw new ApiException(404, "no activity for " + target);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("target", target);
+    }
+
+    private static JSONObject notifyUser(String title, String text) throws Exception {
+        NotificationManager manager =
+                (NotificationManager) app.getSystemService(Context.NOTIFICATION_SERVICE);
+        if (manager == null) throw new ApiException(500, "notification service unavailable");
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            NotificationChannel channel = new NotificationChannel(
+                    CHANNEL_ID, "CC Terminal API", NotificationManager.IMPORTANCE_DEFAULT);
+            manager.createNotificationChannel(channel);
+        }
+        Notification.Builder builder = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                ? new Notification.Builder(app, CHANNEL_ID)
+                : new Notification.Builder(app);
+        builder.setSmallIcon(android.R.drawable.stat_notify_chat)
+                .setContentTitle(title)
+                .setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text));
+        manager.notify(NOTIFY_ID.incrementAndGet(), builder.build());
+        return ok();
+    }
+
+    private static JSONObject clipboard(Map<String, String> q) throws Exception {
+        ClipboardManager manager =
+                (ClipboardManager) app.getSystemService(Context.CLIPBOARD_SERVICE);
+        if (manager == null) throw new ApiException(500, "clipboard service unavailable");
+        if (q.containsKey("set")) {
+            manager.setPrimaryClip(ClipData.newPlainText("cc-api", q.get("set")));
+            return ok();
+        }
+        try {
+            ClipData clip = manager.getPrimaryClip();
+            if (clip == null || clip.getItemCount() == 0) return ok().put("text", "");
+            CharSequence text = clip.getItemAt(0).coerceToText(app);
+            return ok().put("text", text == null ? "" : text.toString());
+        } catch (SecurityException e) {
+            throw new ApiException(403, "clipboard is only readable while the app is in the foreground");
+        }
+    }
+
+    private static JSONObject toast(String text) throws Exception {
+        MAIN.post(() -> Toast.makeText(app, text, Toast.LENGTH_SHORT).show());
+        return ok();
+    }
+
+    private static JSONObject share(String text) throws Exception {
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("text/plain");
+        send.putExtra(Intent.EXTRA_TEXT, text);
+        Intent chooser = Intent.createChooser(send, "Share");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(chooser);
+        return ok();
+    }
+
+    private static JSONObject apps(String filter) throws Exception {
+        PackageManager pm = app.getPackageManager();
+        List<ApplicationInfo> installed = pm.getInstalledApplications(0);
+        String needle = filter.toLowerCase();
+        JSONArray list = new JSONArray();
+        int count = 0;
+        for (ApplicationInfo info : installed) {
+            String label = pm.getApplicationLabel(info).toString();
+            if (!needle.isEmpty()
+                    && !label.toLowerCase().contains(needle)
+                    && !info.packageName.toLowerCase().contains(needle)) continue;
+            JSONObject item = new JSONObject();
+            item.put("package", info.packageName);
+            item.put("label", label);
+            list.put(item);
+            if (++count >= 100) break;
+        }
+        return ok().put("count", count).put("apps", list);
+    }
+
+    private static JSONObject volume(Map<String, String> q) throws Exception {
+        AudioManager audio = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) throw new ApiException(500, "audio service unavailable");
+        int stream = streamOf(opt(q, "stream", "music"));
+        int max = audio.getStreamMaxVolume(stream);
+        if (q.containsKey("level")) {
+            int level = Integer.parseInt(q.get("level"));
+            level = Math.max(0, Math.min(100, level));
+            audio.setStreamVolume(stream, Math.round(max * level / 100f), 0);
+        }
+        int current = audio.getStreamVolume(stream);
+        return ok().put("stream", opt(q, "stream", "music"))
+                .put("level", max == 0 ? 0 : Math.round(current * 100f / max))
+                .put("max", max);
+    }
+
+    private static int streamOf(String name) {
+        switch (name) {
+            case "ring": return AudioManager.STREAM_RING;
+            case "alarm": return AudioManager.STREAM_ALARM;
+            case "notification": return AudioManager.STREAM_NOTIFICATION;
+            case "system": return AudioManager.STREAM_SYSTEM;
+            case "call": return AudioManager.STREAM_VOICE_CALL;
+            default: return AudioManager.STREAM_MUSIC;
+        }
+    }
+
+    private static JSONObject vibrate(String ms) throws Exception {
+        Vibrator vibrator = (Vibrator) app.getSystemService(Context.VIBRATOR_SERVICE);
+        if (vibrator == null || !vibrator.hasVibrator()) {
+            throw new ApiException(501, "no vibrator");
+        }
+        long duration = Math.max(1, Math.min(5000, Long.parseLong(ms)));
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            vibrator.vibrate(VibrationEffect.createOneShot(duration, VibrationEffect.DEFAULT_AMPLITUDE));
+        } else {
+            vibrator.vibrate(duration);
+        }
+        return ok();
+    }
+
+    private static String required(Map<String, String> q, String name) {
+        String value = q.get(name);
+        if (value == null || value.isEmpty()) throw new ApiException(400, "missing " + name);
+        return value;
+    }
+
+    private static String opt(Map<String, String> q, String name, String fallback) {
+        String value = q.get(name);
+        return value == null || value.isEmpty() ? fallback : value;
+    }
+
+    private static Map<String, String> parseQuery(String raw) {
+        Map<String, String> result = new LinkedHashMap<>();
+        if (raw == null || raw.isEmpty()) return result;
+        for (String pair : raw.split("&")) {
+            int eq = pair.indexOf('=');
+            try {
+                String key = eq < 0 ? pair : pair.substring(0, eq);
+                String value = eq < 0 ? "" : pair.substring(eq + 1);
+                result.put(URLDecoder.decode(key, "UTF-8"), URLDecoder.decode(value, "UTF-8"));
+            } catch (Exception ignored) {
+            }
+        }
+        return result;
+    }
+
+    private static JSONObject ok() {
+        JSONObject o = new JSONObject();
+        try {
+            o.put("ok", true);
+        } catch (Exception ignored) {
+        }
+        return o;
+    }
+
+    private static String error(String message) {
+        try {
+            return new JSONObject().put("ok", false).put("error", message).toString();
+        } catch (Exception e) {
+            return "{\"ok\":false}";
+        }
+    }
+
+    private static void respond(OutputStream out, int status, String body) throws Exception {
+        byte[] bytes = body.getBytes(StandardCharsets.UTF_8);
+        String head = "HTTP/1.1 " + status + " " + (status == 200 ? "OK" : "Error") + "\r\n"
+                + "Content-Type: application/json; charset=utf-8\r\n"
+                + "Content-Length: " + bytes.length + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(head.getBytes(StandardCharsets.UTF_8));
+        out.write(bytes);
+        out.flush();
+    }
+
+    private static final class ApiException extends RuntimeException {
+        final int status;
+
+        ApiException(int status, String message) {
+            super(message);
+            this.status = status;
+        }
+    }
+}
