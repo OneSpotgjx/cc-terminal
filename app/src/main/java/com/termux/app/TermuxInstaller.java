@@ -402,7 +402,11 @@ final class TermuxInstaller {
         }
         if (target.exists() && !target.delete()) throw new IOException("cannot replace " + target);
         if (!tmp.renameTo(target)) throw new IOException("cannot move claude into " + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
-        Os.chmod(target.getAbsolutePath(), 0700);
+        try {
+            Os.chmod(target.getAbsolutePath(), 0700);
+        } catch (android.system.ErrnoException e) {
+            throw new IOException("cannot chmod " + target, e);
+        }
         Logger.logInfo(LOG_TAG, "Claude Code binary installed (" + total + " bytes).");
     }
 
