@@ -104,8 +104,8 @@ jobs:
           umask 077
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$store"
 
-          in="app/build/outputs/apk/release/app-release-unsigned.apk"
-          [ -f "$in" ] || { echo "unsigned APK not found"; find app/build/outputs -name '*.apk'; exit 1; }
+          in=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n1)
+          [ -n "$in" ] || { echo "release APK not found"; find app/build/outputs -name '*.apk'; exit 1; }
           bt="$ANDROID_HOME/build-tools/36.0.0"
           out="$RUNNER_TEMP/cc-terminal-$VERSION_NAME-arm64.apk"
           "$bt/zipalign" -p 4 "$in" "$RUNNER_TEMP/aligned.apk"
