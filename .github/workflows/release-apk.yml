@@ -113,7 +113,7 @@ jobs:
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
             --out "$out" "$RUNNER_TEMP/aligned.apk"
           "$bt/apksigner" verify --print-certs "$out"
-          sha256sum "$out" > "$RUNNER_TEMP/SHA256SUMS"
+          ( cd "$(dirname "$out")" && sha256sum "$(basename "$out")" ) > "$RUNNER_TEMP/SHA256SUMS"
           cat "$RUNNER_TEMP/SHA256SUMS"
           echo "OUT=$out" >> "$GITHUB_ENV"
 

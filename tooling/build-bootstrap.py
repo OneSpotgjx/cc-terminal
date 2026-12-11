@@ -37,9 +37,20 @@ CC_CLAUDE = """#!/system/bin/sh
 # Launch the bundled Claude Code binary through the bundled glibc loader.
 SELF=$(cd "$(dirname "$0")" && pwd)
 PREFIX=$(dirname "$SELF")
+export SSL_CERT_FILE="$PREFIX/etc/tls/cert.pem"
+export CURL_CA_BUNDLE="$PREFIX/etc/tls/cert.pem"
+export NODE_EXTRA_CA_CERTS="$PREFIX/etc/tls/cert.pem"
 exec "$PREFIX/bin/ld-linux-aarch64.so.1" \\
   --library-path "$PREFIX/glibc/lib" \\
   "$PREFIX/bin/claude" "$@"
+"""
+
+DEFAULT_RESOLV = """nameserver 114.114.114.114
+nameserver 223.5.5.5
+options timeout:2 attempts:2
+"""
+
+NSSWITCH = """hosts: files dns
 """
 
 
@@ -74,6 +85,20 @@ def main():
             shutil.copy2(os.path.join(args.glibc_dir, name), os.path.join(glibc_out, name))
         shutil.copy2(os.path.join(args.glibc_dir, LOADER), os.path.join(root, "bin", LOADER))
         os.chmod(os.path.join(root, "bin", LOADER), 0o700)
+
+        tls_dir = os.path.join(root, "etc", "tls")
+        os.makedirs(tls_dir, exist_ok=True)
+        shutil.copy2(
+            os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "runtime", "ca-certificates.crt"),
+            os.path.join(tls_dir, "cert.pem"),
+        )
+
+        glibc_etc = os.path.join(root, "glibc", "etc")
+        os.makedirs(glibc_etc, exist_ok=True)
+        with open(os.path.join(glibc_etc, "resolv.conf"), "w") as f:
+            f.write(DEFAULT_RESOLV)
+        with open(os.path.join(glibc_etc, "nsswitch.conf"), "w") as f:
+            f.write(NSSWITCH)
 
         cc = os.path.join(root, "bin", "cc-claude")
         with open(cc, "w") as f:

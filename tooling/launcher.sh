@@ -42,6 +42,27 @@ fi
 
 mkdir -p "$CC_HOME/workspace" "$CONF" 2>/dev/null
 
+# glibc reads $PREFIX/glibc/etc/resolv.conf (Android has no /etc/resolv.conf).
+# Refresh it from the device's current DNS so VPN/network changes are followed.
+refresh_dns() {
+    dns=$(getprop net.dns1 2>/dev/null)
+    dns="$dns $(getprop net.dns2 2>/dev/null)"
+    case "$dns" in
+        *[0-9]*) ;;
+        *) dns=$(dumpsys connectivity 2>/dev/null | grep 'DnsAddresses' | \
+                grep -oE '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -3 | tr '\n' ' ') ;;
+    esac
+    [ -n "$(echo "$dns" | tr -d ' ')" ] || dns="114.114.114.114 223.5.5.5"
+    dns=$(echo "$dns" | tr -s ' ')
+    mkdir -p "$PREFIX/glibc/etc" 2>/dev/null
+    {
+        for d in $dns; do echo "nameserver $d"; done
+        echo "options timeout:2 attempts:2"
+    } > "$PREFIX/glibc/etc/resolv.conf" 2>/dev/null
+}
+
+refresh_dns
+
 valid_json_text() {
     case "$1" in
         *'"'*|*'\'*|*'
