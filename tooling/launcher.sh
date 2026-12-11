@@ -63,6 +63,26 @@ refresh_dns() {
 
 refresh_dns
 
+# Self-heal prefixes created by older builds: the bridge client may be absent
+# because bootstrap is only extracted when the prefix is first created.
+if [ ! -x "$PREFIX/bin/cc-api" ]; then
+    cat > "$PREFIX/bin/cc-api" <<'API'
+#!/system/bin/sh
+SELF=$(cd "$(dirname "$0")" && pwd)
+PREFIX=$(dirname "$SELF")
+TOKEN_FILE="$PREFIX/../cc-api.token"
+if [ "$#" -eq 0 ]; then
+  echo "usage: cc-api '/path?query'"
+  echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate /mcp-sync /help"
+  exit 1
+fi
+TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
+[ -n "$TOKEN" ] || { echo "cc-api: token missing; launch the app first" >&2; exit 1; }
+exec "$PREFIX/bin/curl" -sS -m 35 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"
+API
+    chmod 700 "$PREFIX/bin/cc-api" 2>/dev/null
+fi
+
 # MCP servers are configured by editing a plain text file; the app merges it
 # into Claude Code's config on every launch.
 if [ ! -f "$CC_HOME/mcp.txt" ]; then

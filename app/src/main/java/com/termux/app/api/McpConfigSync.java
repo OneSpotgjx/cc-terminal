@@ -73,7 +73,7 @@ public final class McpConfigSync {
             }
         }
 
-        String homeJson = new File(context.getFilesDir().getParentFile(), "home/.claude.json").getAbsolutePath();
+        String homeJson = new File(context.getFilesDir(), "home/.claude.json").getAbsolutePath();
         String[] targets = {
                 "/storage/emulated/0/CC/.claude/.claude.json",
                 homeJson,
