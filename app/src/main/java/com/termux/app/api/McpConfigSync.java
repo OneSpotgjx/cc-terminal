@@ -3,6 +3,7 @@ package com.termux.app.api;
 import android.content.Context;
 import android.util.Log;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -11,24 +12,30 @@ import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
  * Reads a plain-text MCP server list from shared storage and merges it into the
- * Claude Code user configuration, so users can add HTTP MCP servers by editing
- * a file instead of running `claude mcp add`.
+ * Claude Code user configuration, so users can add or remove HTTP MCP servers
+ * by editing a file instead of running `claude mcp add`.
  *
  * Format, one server per line:
  *     name | https://host/mcp | optional-token
  * Lines starting with # are comments. The token, when present, is sent as
- * `Authorization: Bearer <token>`. Existing mcpServers entries are preserved;
- * entries with the same name are replaced.
+ * `Authorization: Bearer <token>`.
+ *
+ * The file is authoritative for the servers it manages: a name recorded by a
+ * previous sync but absent now is removed from the config. Servers added by
+ * other tools (claude mcp add) are never touched.
  */
 public final class McpConfigSync {
 
     private static final String TAG = "McpConfigSync";
     public static final String SOURCE = "/storage/emulated/0/CC/mcp.txt";
+    private static final String MANAGED = "/storage/emulated/0/CC/.claude/.cc-mcp-managed.json";
 
     private McpConfigSync() {}
 
@@ -41,12 +48,10 @@ public final class McpConfigSync {
 
         Map<String, JSONObject> servers = new LinkedHashMap<>();
         int skipped = 0;
-        int lineNumber = 0;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 new FileInputStream(source), StandardCharsets.UTF_8))) {
             String line;
             while ((line = reader.readLine()) != null) {
-                lineNumber++;
                 line = line.replace("﻿", "").trim();
                 if (line.isEmpty() || line.startsWith("#")) continue;
                 String[] parts = line.split("\\|", -1);
@@ -73,6 +78,11 @@ public final class McpConfigSync {
             }
         }
 
+        List<String> remove = new ArrayList<>();
+        for (String previous : readManaged()) {
+            if (!servers.containsKey(previous)) remove.add(previous);
+        }
+
         String homeJson = new File(context.getFilesDir(), "home/.claude.json").getAbsolutePath();
         String[] targets = {
                 "/storage/emulated/0/CC/.claude/.claude.json",
@@ -81,23 +91,27 @@ public final class McpConfigSync {
         int written = 0;
         for (String target : targets) {
             try {
-                mergeInto(new File(target), servers);
+                mergeInto(new File(target), servers, remove);
                 written++;
             } catch (Exception e) {
                 Log.e(TAG, "Failed to update " + target, e);
             }
         }
+        writeManaged(servers.keySet());
 
         result.put("found", true)
                 .put("servers", servers.size())
+                .put("removed", remove.size())
                 .put("skipped", skipped)
                 .put("files_written", written)
-                .put("names", new org.json.JSONArray(servers.keySet()));
-        Log.i(TAG, "Synced " + servers.size() + " MCP servers into " + written + " config files");
+                .put("names", new JSONArray(servers.keySet()));
+        Log.i(TAG, "Synced " + servers.size() + " MCP servers, removed " + remove.size()
+                + ", into " + written + " config files");
         return result;
     }
 
-    private static void mergeInto(File file, Map<String, JSONObject> servers) throws Exception {
+    private static void mergeInto(File file, Map<String, JSONObject> servers,
+                                  List<String> remove) throws Exception {
         JSONObject root = new JSONObject();
         if (file.isFile()) {
             String text = readFile(file);
@@ -112,6 +126,7 @@ public final class McpConfigSync {
         }
         JSONObject existing = root.optJSONObject("mcpServers");
         if (existing == null) existing = new JSONObject();
+        for (String name : remove) existing.remove(name);
         for (Map.Entry<String, JSONObject> entry : servers.entrySet()) {
             existing.put(entry.getKey(), entry.getValue());
         }
@@ -124,6 +139,44 @@ public final class McpConfigSync {
         File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
             out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.delete();
+            throw new IllegalStateException("cannot replace " + file);
+        }
+        try {
+            android.system.Os.chmod(file.getAbsolutePath(), 0600);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static List<String> readManaged() {
+        List<String> names = new ArrayList<>();
+        File file = new File(MANAGED);
+        if (!file.isFile()) return names;
+        try {
+            JSONArray array = new JSONArray(readFile(file));
+            for (int i = 0; i < array.length(); i++) {
+                String name = array.optString(i);
+                if (!name.isEmpty()) names.add(name);
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "Ignoring unreadable managed list", e);
+        }
+        return names;
+    }
+
+    private static void writeManaged(Iterable<String> names) throws Exception {
+        JSONArray array = new JSONArray();
+        for (String name : names) array.put(name);
+        File file = new File(MANAGED);
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new IllegalStateException("cannot create " + parent);
+        }
+        File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            out.write(array.toString(2).getBytes(StandardCharsets.UTF_8));
         }
         if (!tmp.renameTo(file)) {
             tmp.delete();
