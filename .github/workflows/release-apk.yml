@@ -112,7 +112,7 @@ jobs:
         with:
           name: cc-terminal-${{ inputs.version }}
           path: |
-            ${{ env.OUT }}
+            ${{ runner.temp }}/cc-terminal-*.apk
             ${{ runner.temp }}/SHA256SUMS
           if-no-files-found: error
 
