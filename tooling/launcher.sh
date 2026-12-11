@@ -1,0 +1,136 @@
+#!/system/bin/sh
+# CC Terminal first-run launcher. Installed as $PREFIX/bin/login, which Termux
+# runs for every new terminal session.
+
+PREFIX=/data/data/com.zzh.cc/files/usr
+CC_HOME=/storage/emulated/0/CC
+CONF="$CC_HOME/.claude"
+
+storage_ok() {
+    [ -d /storage/emulated/0 ] && [ -w /storage/emulated/0 ]
+}
+
+request_storage() {
+    am broadcast --user 0 \
+        -a com.zzh.cc.app.reload_style \
+        --es com.zzh.cc.app.reload_style storage \
+        com.zzh.cc >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 10 ]; do
+        storage_ok && return 0
+        sleep 1
+        i=$((i + 1))
+    done
+    return 1
+}
+
+if ! storage_ok; then
+    echo "CC Terminal 需要“文件和媒体”权限，用来保存配置和工作区。"
+    echo "请在系统弹窗中允许；没有弹窗时可到 系统设置 → 应用 → CC Terminal → 权限 打开。"
+    if ! request_storage; then
+        echo
+        echo "未获得共享存储权限，回退到应用私有目录。"
+        CC_HOME="$HOME"
+        CONF="$HOME/.claude"
+    fi
+fi
+
+mkdir -p "$CC_HOME/workspace" "$CONF" 2>/dev/null
+
+valid_json_text() {
+    case "$1" in
+        *'"'*|*'\'*|*'
+'*) return 1 ;;
+    esac
+    return 0
+}
+
+ask_settings() {
+    echo
+    echo "=========================================="
+    echo "        CC Terminal · Claude Code"
+    echo "=========================================="
+    echo "请填写 Anthropic 兼容中转服务的配置。"
+    echo "注意：配置保存在 $CONF/settings.json，"
+    echo "共享存储上的文件可能被其他应用读取。"
+    echo
+
+    printf 'Base URL (https://...): '
+    read -r URL
+    case "$URL" in
+        https://*) ;;
+        *) echo "必须以 https:// 开头"; return 1 ;;
+    esac
+    valid_json_text "$URL" || { echo "URL 含有非法字符"; return 1; }
+
+    printf 'API Token: '
+    stty -echo 2>/dev/null
+    read -r TOKEN
+    stty echo 2>/dev/null
+    echo
+    [ -n "$TOKEN" ] || { echo "Token 不能为空"; return 1; }
+    valid_json_text "$TOKEN" || { echo "Token 含有非法字符"; return 1; }
+
+    printf '模型名 (例如 claude-sonnet-4-5): '
+    read -r MODEL
+    [ -n "$MODEL" ] || { echo "模型名不能为空"; return 1; }
+    valid_json_text "$MODEL" || { echo "模型名含有非法字符"; return 1; }
+
+    umask 077
+    cat > "$CONF/settings.json.tmp" <<EOF
+{
+  "env": {
+    "ANTHROPIC_BASE_URL": "$URL",
+    "ANTHROPIC_AUTH_TOKEN": "$TOKEN",
+    "ANTHROPIC_MODEL": "$MODEL"
+  },
+  "permissions": {
+    "defaultMode": "acceptEdits"
+  }
+}
+EOF
+    mv "$CONF/settings.json.tmp" "$CONF/settings.json"
+    chmod 600 "$CONF/settings.json" 2>/dev/null
+    echo "已保存：$CONF/settings.json"
+    return 0
+}
+
+configured() {
+    [ -f "$CONF/settings.json" ] &&
+        grep -q 'ANTHROPIC_AUTH_TOKEN' "$CONF/settings.json" 2>/dev/null &&
+        grep -q 'ANTHROPIC_BASE_URL' "$CONF/settings.json" 2>/dev/null
+}
+
+start_claude() {
+    export CLAUDE_CONFIG_DIR="$CONF"
+    export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL
+    export DISABLE_AUTOUPDATER=1
+    export DISABLE_TELEMETRY=1
+    export DISABLE_ERROR_REPORTING=1
+    export CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+    if [ ! -e "$HOME/.claude" ]; then
+        ln -s "$CONF" "$HOME/.claude" 2>/dev/null
+    fi
+    cd "$CC_HOME/workspace" 2>/dev/null || cd "$HOME"
+    echo "启动 Claude Code…（输入 /exit 退出）"
+    exec "$PREFIX/bin/cc-claude" "$@"
+}
+
+if configured; then
+    start_claude "$@"
+fi
+
+while :; do
+    echo
+    echo "1) 配置 API（Base URL / Token / 模型）"
+    echo "2) 进入 shell"
+    echo "3) 退出"
+    printf '选择 [1]: '
+    read -r choice
+    case "${choice:-1}" in
+        1) ask_settings && start_claude "$@" ;;
+        2) exec "$PREFIX/bin/bash" -l ;;
+        3) exit 0 ;;
+        *) echo "请输入 1-3" ;;
+    esac
+done

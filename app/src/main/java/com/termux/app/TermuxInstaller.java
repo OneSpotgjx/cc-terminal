@@ -27,6 +27,8 @@ import java.io.BufferedReader;
 import java.io.ByteArrayInputStream;
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.util.ArrayList;
 import java.util.List;
@@ -221,6 +223,8 @@ final class TermuxInstaller {
                     // Recreate env file since termux prefix was wiped earlier
                     TermuxShellEnvironment.writeEnvironmentToFile(activity);
 
+                    installClaudeBinary(activity);
+
                     activity.runOnUiThread(whenDone);
 
                 } catch (final Exception e) {
@@ -369,6 +373,37 @@ final class TermuxInstaller {
                 }
             }
         }.start();
+    }
+
+    /**
+     * Copy the bundled Claude Code binary from APK assets into $PREFIX/bin.
+     * The binary is too large for the bootstrap zip, which the installer reads
+     * fully into memory.
+     */
+    private static void installClaudeBinary(Context context) throws IOException {
+        File target = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "claude");
+        if (target.isFile() && target.length() > 50_000_000L) return;
+
+        Logger.logInfo(LOG_TAG, "Installing Claude Code binary from assets.");
+        File tmp = new File(TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH, "claude.tmp");
+        long total = 0;
+        try (InputStream in = context.getAssets().open("claude");
+             FileOutputStream out = new FileOutputStream(tmp)) {
+            byte[] buffer = new byte[65536];
+            int read;
+            while ((read = in.read(buffer)) != -1) {
+                out.write(buffer, 0, read);
+                total += read;
+            }
+        }
+        if (total < 50_000_000L) {
+            tmp.delete();
+            throw new IOException("bundled claude asset is missing or truncated (" + total + " bytes)");
+        }
+        if (target.exists() && !target.delete()) throw new IOException("cannot replace " + target);
+        if (!tmp.renameTo(target)) throw new IOException("cannot move claude into " + TermuxConstants.TERMUX_BIN_PREFIX_DIR_PATH);
+        Os.chmod(target.getAbsolutePath(), 0700);
+        Logger.logInfo(LOG_TAG, "Claude Code binary installed (" + total + " bytes).");
     }
 
     private static Error ensureDirectoryExists(File directory) {

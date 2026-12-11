@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Build the CC Terminal bootstrap zip from the official Termux bootstrap.
+
+Adds the glibc loader + runtime subset used by the Claude Code binary and the
+first-run launcher, then relocates every path/package string in place.
+"""
+import argparse
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import urllib.request
+
+import importlib.util
+
+# Load the sibling relocation module by path; its filename is not a valid module
+# name because of the dash.
+spec = importlib.util.spec_from_file_location(
+    "relocate_bootstrap",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "relocate-bootstrap.py"),
+)
+relocate_bootstrap = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(relocate_bootstrap)
+
+GLIBC_LIBS = [
+    "libc.so.6",
+    "libm.so.6",
+    "libpthread.so.0",
+    "libdl.so.2",
+    "librt.so.1",
+    "libgcc_s.so.1",
+]
+LOADER = "ld-linux-aarch64.so.1"
+
+CC_CLAUDE = """#!/system/bin/sh
+# Launch the bundled Claude Code binary through the bundled glibc loader.
+SELF=$(cd "$(dirname "$0")" && pwd)
+PREFIX=$(dirname "$SELF")
+exec "$PREFIX/bin/ld-linux-aarch64.so.1" \\
+  --library-path "$PREFIX/glibc/lib" \\
+  "$PREFIX/bin/claude" "$@"
+"""
+
+
+def download(url, dest):
+    print("download", url)
+    with urllib.request.urlopen(url, timeout=120) as r, open(dest, "wb") as f:
+        shutil.copyfileobj(r, f)
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--official-zip", required=True, help="path or URL of the official bootstrap zip")
+    ap.add_argument("--glibc-dir", required=True, help="directory holding the glibc runtime libraries")
+    ap.add_argument("--launcher", required=True, help="path to tooling/launcher.sh")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+
+    work = tempfile.mkdtemp(prefix="cc-bootstrap-")
+    try:
+        src = args.official_zip
+        if src.startswith("http://") or src.startswith("https://"):
+            local = os.path.join(work, "official.zip")
+            download(src, local)
+            src = local
+        root = os.path.join(work, "root")
+        os.makedirs(root, exist_ok=True)
+        relocate_bootstrap.extract(src, root)
+
+        glibc_out = os.path.join(root, "glibc", "lib")
+        os.makedirs(glibc_out, exist_ok=True)
+        for name in GLIBC_LIBS:
+            shutil.copy2(os.path.join(args.glibc_dir, name), os.path.join(glibc_out, name))
+        shutil.copy2(os.path.join(args.glibc_dir, LOADER), os.path.join(root, "bin", LOADER))
+        os.chmod(os.path.join(root, "bin", LOADER), 0o700)
+
+        cc = os.path.join(root, "bin", "cc-claude")
+        with open(cc, "w") as f:
+            f.write(CC_CLAUDE)
+        os.chmod(cc, 0o700)
+
+        login = os.path.join(root, "bin", "login")
+        shutil.copy2(args.launcher, login)
+        os.chmod(login, 0o700)
+
+        changed = relocate_bootstrap.relocate_tree(root)
+        stale = relocate_bootstrap.verify_tree(root)
+        if stale:
+            raise SystemExit("stale prefixes after relocation: " + ", ".join(stale[:10]))
+        print(f"relocated {changed} files")
+        relocate_bootstrap.pack(root, args.out)
+        print("wrote", args.out, os.path.getsize(args.out), "bytes")
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

@@ -33,17 +33,43 @@ jobs:
           distribution: temurin
           java-version: '17'
 
+      - uses: android-actions/setup-android@v3
+
       - name: Install Android SDK components
         run: |
           set -euo pipefail
           yes | sdkmanager --licenses >/dev/null || true
           sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
 
-      - name: Fetch Termux bootstrap
+      - name: Install build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y patchelf
+
+      - name: Build the relocated bootstrap
         run: |
           set -euo pipefail
-          curl -fL --retry 3 -o app/src/main/cpp/bootstrap-aarch64.zip "$BOOTSTRAP_URL"
+          python3 tooling/build-bootstrap.py \
+            --official-zip "$BOOTSTRAP_URL" \
+            --glibc-dir runtime/glibc/lib \
+            --launcher tooling/launcher.sh \
+            --out app/src/main/cpp/bootstrap-aarch64.zip
           ls -l app/src/main/cpp/bootstrap-aarch64.zip
+
+      - name: Fetch the Claude Code binary
+        env:
+          CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.345.tgz
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 -o "$RUNNER_TEMP/claude.tgz" "$CLAUDE_PKG_URL"
+          mkdir -p "$RUNNER_TEMP/claude-pkg"
+          tar -xzf "$RUNNER_TEMP/claude.tgz" -C "$RUNNER_TEMP/claude-pkg"
+          bin=$(find "$RUNNER_TEMP/claude-pkg" -type f -size +50M | head -n1)
+          [ -n "$bin" ] || { echo "claude binary not found in package"; find "$RUNNER_TEMP/claude-pkg" -maxdepth 3 -type f; exit 1; }
+          mkdir -p app/src/main/assets
+          cp "$bin" app/src/main/assets/claude
+          chmod 644 app/src/main/assets/claude
+          ls -l app/src/main/assets/claude
 
       - name: Build release APK
         run: |
