@@ -201,12 +201,15 @@ public final class CcApiServer {
                 return volume(q);
             case "/vibrate":
                 return vibrate(opt(q, "ms", "200"));
+            case "/mcp-sync":
+                return McpConfigSync.sync(app);
             case "/help":
                 return ok().put("endpoints", new JSONArray(new String[]{
                         "GET /ping", "GET /device", "GET /open?target=URL|PACKAGE",
                         "GET /notify?title=&text=", "GET /clipboard[?set=TEXT]",
                         "GET /toast?text=", "GET /share?text=", "GET /apps?filter=",
-                        "GET /volume?stream=music&level=0-100", "GET /vibrate?ms=200"}));
+                        "GET /volume?stream=music&level=0-100", "GET /vibrate?ms=200",
+                        "GET /mcp-sync"}));
             default:
                 throw new ApiException(404, "unknown endpoint " + path);
         }

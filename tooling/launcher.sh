@@ -63,6 +63,18 @@ refresh_dns() {
 
 refresh_dns
 
+# MCP servers are configured by editing a plain text file; the app merges it
+# into Claude Code's config on every launch.
+if [ ! -f "$CC_HOME/mcp.txt" ]; then
+    cat > "$CC_HOME/mcp.txt" <<'EOF'
+# CC Terminal MCP 服务器配置（一行一个）
+# 格式：名称 | 地址 | token(可选)
+# 例：my-tools | https://example.com/mcp | sk-xxxx
+# 以 # 开头的行会被忽略。保存后重新打开 App 生效。
+EOF
+fi
+"$PREFIX/bin/cc-api" '/mcp-sync' >/dev/null 2>&1 || true
+
 valid_json_text() {
     case "$1" in
         *'"'*|*'\'*|*'
@@ -145,6 +157,8 @@ seed_notes() {
 - `/toast?text=...`：Toast
 - `/help`：全部端点
 调用前先 `cc-api /ping` 确认桥在运行。参数需要 URL 编码。
+
+MCP 服务器配置在 `/storage/emulated/0/CC/mcp.txt`，格式 `名称 | 地址 | token(可选)`，每次启动自动合并。
 EOF
 }
 
