@@ -347,7 +347,7 @@ public final class TermuxConstants {
      */
 
     /** Termux app name */
-    public static final String TERMUX_APP_NAME = "CC Terminal"; // Default: "Termux"
+    public static final String TERMUX_APP_NAME = "Claude Code"; // Default: "Termux"
     /** Termux package name */
     public static final String TERMUX_PACKAGE_NAME = "com.zzh.cc"; // Default: "com.termux"
     /** Termux GitHub repo name */

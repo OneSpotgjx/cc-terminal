@@ -102,6 +102,8 @@ jobs:
           ls -l app/src/main/assets/claude
 
       - name: Build release APK
+        env:
+          TERMUX_APP_VERSION_NAME: ${{ inputs.version }}
         run: |
           set -euo pipefail
           chmod +x gradlew
