@@ -61,12 +61,20 @@ jobs:
             --out app/src/main/cpp/bootstrap-aarch64.zip
           ls -l app/src/main/cpp/bootstrap-aarch64.zip
 
+      - name: Cache the Claude Code package
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/claude.tgz
+          key: claude-code-linux-arm64-2.1.345
+
       - name: Fetch the Claude Code binary
         env:
           CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.345.tgz
         run: |
           set -euo pipefail
-          curl -fL --retry 3 -o "$RUNNER_TEMP/claude.tgz" "$CLAUDE_PKG_URL"
+          if [ ! -s "$RUNNER_TEMP/claude.tgz" ]; then
+            curl -fL --retry 3 -o "$RUNNER_TEMP/claude.tgz" "$CLAUDE_PKG_URL"
+          fi
           mkdir -p "$RUNNER_TEMP/claude-pkg"
           tar -xzf "$RUNNER_TEMP/claude.tgz" -C "$RUNNER_TEMP/claude-pkg"
           bin=$(find "$RUNNER_TEMP/claude-pkg" -type f -size +50M | head -n1)
