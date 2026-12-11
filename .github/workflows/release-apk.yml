@@ -33,13 +33,16 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - uses: android-actions/setup-android@v3
-
       - name: Install Android SDK components
         run: |
           set -euo pipefail
-          yes | sdkmanager --licenses >/dev/null || true
-          sdkmanager "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
+          echo "ANDROID_HOME=${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
+          sdkmanager="$(find "$ANDROID_HOME" -name sdkmanager -type f | head -n1)"
+          [ -n "$sdkmanager" ] || { echo "sdkmanager not found under $ANDROID_HOME"; exit 1; }
+          echo "$(dirname "$sdkmanager")" >> "$GITHUB_PATH"
+          export PATH="$(dirname "$sdkmanager"):$PATH"
+          yes | "$sdkmanager" --licenses >/dev/null || true
+          "$sdkmanager" "platforms;android-36" "build-tools;36.0.0" "ndk;29.0.14206865"
 
       - name: Install build tools
         run: |
