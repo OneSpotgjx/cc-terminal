@@ -249,7 +249,7 @@
             android:value="true" />
 
         <service
-            android:name=".api.CcAccessibilityService"
+            android:name=".app.api.CcAccessibilityService"
             android:exported="true"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
