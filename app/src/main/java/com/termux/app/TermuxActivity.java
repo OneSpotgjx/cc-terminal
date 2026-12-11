@@ -170,6 +170,8 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
      * The {@link TermuxActivity} is in an invalid state and must not be run.
      */
     private boolean mIsInvalidState;
+    /** Reset the soft-keyboard toggle once per activity start (CC Terminal). */
+    private boolean mSoftKeyboardReset;
 
     private int mNavBarHeight;
 
@@ -308,6 +310,18 @@ public final class TermuxActivity extends AppCompatActivity implements ServiceCo
         Logger.logVerbose(LOG_TAG, "onResume");
 
         if (mIsInvalidState) return;
+
+        // CC Terminal: always start with the soft keyboard enabled so tapping the
+        // terminal works even if it was toggled off in a previous run.
+        if (!mSoftKeyboardReset) {
+            mSoftKeyboardReset = true;
+            try {
+                getPreferences().setSoftKeyboardEnabled(true);
+                com.termux.shared.view.KeyboardUtils.clearDisableSoftKeyboardFlags(this);
+            } catch (Exception e) {
+                Logger.logStackTraceWithMessage(LOG_TAG, "Failed to reset soft keyboard state", e);
+            }
+        }
 
         if (mTermuxTerminalSessionActivityClient != null)
             mTermuxTerminalSessionActivityClient.onResume();
