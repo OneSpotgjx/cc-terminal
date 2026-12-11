@@ -113,8 +113,9 @@ API key:
 
 [mcp]
 # 外部 MCP 服务器（可选）
-# 写法一：名称 | 地址 | token(可选)
-# 写法二：名称一行、地址一行
+# 写法一（单行）：名称 | 地址 | token(可选)
+# 写法二（多行）：名称一行、地址一行、token 可选第三行
+#   多个服务器之间用空行隔开；有的 3 行、有的 2 行都可以
 EOF
 fi
 "$PREFIX/bin/cc-api" '/claude-sync' >/dev/null 2>&1 || true

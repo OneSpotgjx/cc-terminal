@@ -77,7 +77,7 @@ public final class McpConfigSync {
         List<String> models = new ArrayList<>();
         boolean inMcp = true;
         boolean collectingModels = false;
-        String pendingName = null;
+        List<String> mcpBlock = new ArrayList<>();
         int skipped = 0;
         try (BufferedReader reader = new BufferedReader(new InputStreamReader(
                 new FileInputStream(source), StandardCharsets.UTF_8))) {
@@ -85,16 +85,16 @@ public final class McpConfigSync {
             while ((line = reader.readLine()) != null) {
                 line = line.replace("﻿", "").trim();
                 if (line.isEmpty()) {
+                    finalizeMcpBlock(servers, mcpBlock);
                     collectingModels = false;
-                    pendingName = null;
                     continue;
                 }
                 if (line.startsWith("#")) continue;
                 if (line.startsWith("[") && line.endsWith("]")) {
                     String section = line.substring(1, line.length() - 1).toLowerCase();
+                    finalizeMcpBlock(servers, mcpBlock);
                     inMcp = section.contains("mcp");
                     collectingModels = false;
-                    pendingName = null;
                     continue;
                 }
                 Matcher modeMatcher = MODE_LINE.matcher(line);
@@ -128,21 +128,20 @@ public final class McpConfigSync {
                 }
                 if (inMcp) {
                     if (line.contains("|")) {
+                        finalizeMcpBlock(servers, mcpBlock);
                         String[] parts = line.split("\\|", -1);
                         putServer(servers, parts[0].trim(),
                                 parts[1].trim(), parts.length > 2 ? parts[2].trim() : "");
-                        pendingName = null;
-                    } else if (isHttpUrl(line)) {
-                        if (pendingName != null) putServer(servers, pendingName, line, "");
-                        pendingName = null;
                     } else {
-                        pendingName = line;
+                        mcpBlock.add(line);
                     }
                     continue;
                 }
                 skipped++;
             }
         }
+
+        finalizeMcpBlock(servers, mcpBlock);
 
         boolean apiConfigured = !baseUrl.isEmpty() && !apiToken.isEmpty();
         if (apiConfigured) writeClaudeSettings(context, baseUrl, apiToken, models);
@@ -190,6 +189,19 @@ public final class McpConfigSync {
         Log.i(TAG, "Applied config: mode=" + mode + ", servers=" + servers.size()
                 + ", removed=" + remove.size() + ", files=" + written);
         return result;
+    }
+
+    private static void finalizeMcpBlock(Map<String, JSONObject> servers, List<String> block) {
+        try {
+            if (block.size() >= 2) {
+                String token = block.size() >= 3 ? block.get(2).trim() : "";
+                if (token.toLowerCase().startsWith("token:")) token = token.substring(6).trim();
+                else if (token.startsWith("令牌:")) token = token.substring(3).trim();
+                putServer(servers, block.get(0), block.get(1), token);
+            }
+        } catch (Exception ignored) {
+        }
+        block.clear();
     }
 
     private static void putServer(Map<String, JSONObject> servers, String rawName,
