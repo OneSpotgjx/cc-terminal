@@ -235,4 +235,6 @@
     <!-- Donate Preference -->
     <string name="donate_preference_title">Donate</string>
 
+    <string name="cc_accessibility_description">Allow CC Terminal to read the screen, tap and swipe for assistant tasks.</string>
+
 </resources>

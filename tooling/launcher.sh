@@ -176,28 +176,39 @@ seed_notes() {
     [ -f "$CONF/CLAUDE.md" ] && grep -q 'cc-api' "$CONF/CLAUDE.md" 2>/dev/null && return
     cat >> "$CONF/CLAUDE.md" <<'EOF'
 
-## CC Terminal 手机能力
-你在一个独立的 Android 应用内运行（用户态 bionic + glibc 加载器）。
-用 `cc-api '/path?query=...'` 调用 Android 能力，token 由脚本自动读取，返回 JSON：
-- `/device`：型号、Android 版本、电量、充电状态、存储、屏幕
-- `/open?target=https://...` 或 `target=<包名>`：打开链接/应用
-- `/notify?title=...&text=...`：发通知
-- `/clipboard`：读剪贴板；`/clipboard?set=...`：写剪贴板
-- `/share?text=...`：系统分享
-- `/apps?filter=...`：已安装应用列表
-- `/volume?stream=music&level=0-100`：音量
-- `/vibrate?ms=200`：振动
-- `/location`：定位
-- `/record?seconds=10`：录音
-- `/camera`：拍照（系统相机，需用户按快门）
-- `/contacts?q=`：通讯录
-- `/sms?to=&text=`：发短信（App 内确认）
-- `/call?number=`：拨号（App 内确认）
-- `/toast?text=...`：Toast
-- `/help`：全部端点
-调用前先 `cc-api /ping` 确认桥在运行。参数需要 URL 编码。
+## CC Terminal Android capabilities (English)
+You are running inside a standalone Android app (CC Terminal), not the Termux
+app. The userland is Android bionic plus a bundled glibc loader.
 
-统一配置在 `/storage/emulated/0/CC/claude配置.txt`：`权限: normal|bypass` 控制权限模式，`[mcp]` 段一行一个 `名称 | 地址 | token(可选)`，每次启动自动读取。
+Call `cc-api '/path?query'` to use Android capabilities. The script injects the
+API token automatically and returns JSON. URL-encode query values.
+- `/device` - model, Android version, battery, storage, screen
+- `/open?target=URL|PACKAGE` - open a URL or launch an app
+- `/notify?title=&text=` - post a notification
+- `/clipboard` (read); `/clipboard?set=TEXT` (write)
+- `/share?text=` - system share sheet
+- `/apps?filter=` - installed apps
+- `/volume?stream=music&level=0-100`; `/vibrate?ms=200`; `/toast?text=`
+- `/location` - GPS fix
+- `/record?seconds=10&file=` - microphone recording
+- `/camera?file=` - system camera photo (the user presses the shutter)
+- `/contacts?q=` - search contacts
+- `/sms?to=&text=` - send SMS (the app asks the user to confirm)
+- `/call?number=` - place a call (the app asks the user to confirm)
+- `/screen` - accessibility node tree as text
+- `/tap?text=...` or `/tap?x=&y=`; `/swipe?x1=&y1=&x2=&y2=&ms=`
+- `/screenshot?file=` - save a PNG (Android 11+, accessibility enabled)
+- `/help` - full endpoint list
+
+Screen/tap/swipe/screenshot require the user to enable CC Terminal's
+accessibility service in Android settings. SMS and calls always require an
+in-app confirmation.
+
+When the built-in MCP server is available, the same capabilities also appear as
+tools named `mcp__cc_android__*`; prefer those when they are listed.
+
+Unified config: `/storage/emulated/0/CC/claude配置.txt` holds the permission mode
+(`权限: normal|bypass`) and `[mcp]` servers; it is re-read on every launch.
 EOF
 }
 

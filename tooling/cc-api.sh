@@ -1,0 +1,15 @@
+#!/system/bin/sh
+# Thin client for the app's loopback Android capability bridge.
+SELF=$(cd "$(dirname "$0")" && pwd)
+PREFIX=$(dirname "$SELF")
+TOKEN_FILE="$PREFIX/../cc-api.token"
+if [ "$#" -eq 0 ]; then
+  echo "usage: cc-api '/path?query'"
+  echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate"
+  echo "           /location /record /camera /contacts /sms /call /screen /tap /swipe /screenshot"
+  echo "           /claude-sync /help"
+  exit 1
+fi
+TOKEN=$(cat "$TOKEN_FILE" 2>/dev/null)
+[ -n "$TOKEN" ] || { echo "cc-api: token missing; launch the app first" >&2; exit 1; }
+exec "$PREFIX/bin/curl" -sS -m 240 -H "X-CC-Token: $TOKEN" "http://127.0.0.1:28765$*"

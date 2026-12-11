@@ -1,6 +1,8 @@
 package com.termux.app.api;
 
 import android.Manifest;
+import android.accessibilityservice.AccessibilityService;
+import android.accessibilityservice.GestureDescription;
 import android.app.Activity;
 import android.app.Notification;
 import android.app.NotificationChannel;
@@ -12,6 +14,10 @@ import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.Path;
+import android.graphics.Rect;
+import android.hardware.HardwareBuffer;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -27,6 +33,8 @@ import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
 import android.os.Environment;
+import android.view.Display;
+import android.view.accessibility.AccessibilityNodeInfo;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.StatFs;
@@ -229,6 +237,14 @@ public final class CcApiServer {
                 return sms(q);
             case "/call":
                 return call(q);
+            case "/screen":
+                return screen();
+            case "/tap":
+                return tap(q);
+            case "/swipe":
+                return swipe(q);
+            case "/screenshot":
+                return screenshot(q);
             case "/mcp-sync":
             case "/claude-sync":
                 return McpConfigSync.sync(app);
@@ -241,7 +257,8 @@ public final class CcApiServer {
                         "GET /location", "GET /record?seconds=10&file=",
                         "GET /camera?file=", "GET /contacts?q=",
                         "GET /sms?to=&text=", "GET /call?number=",
-                        "GET /claude-sync"}));
+                        "GET /screen", "GET /tap?text=|x=&y=", "GET /swipe?x1=&y1=&x2=&y2=&ms=",
+                        "GET /screenshot?file=", "GET /claude-sync"}));
             default:
                 throw new ApiException(404, "unknown endpoint " + path);
         }
@@ -406,6 +423,187 @@ public final class CcApiServer {
             vibrator.vibrate(duration);
         }
         return ok();
+    }
+
+    private static CcAccessibilityService accessibility() {
+        CcAccessibilityService service = CcAccessibilityService.get();
+        if (service == null) {
+            throw new ApiException(403,
+                    "enable accessibility for CC Terminal in system settings first");
+        }
+        return service;
+    }
+
+    private static JSONObject screen() throws Exception {
+        CcAccessibilityService service = accessibility();
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        if (root == null) throw new ApiException(503, "no active window");
+        StringBuilder text = new StringBuilder();
+        int[] count = {0};
+        dumpNode(root, 0, text, count);
+        return ok().put("nodes", count[0]).put("text", text.toString());
+    }
+
+    private static void dumpNode(AccessibilityNodeInfo node, int depth,
+                                 StringBuilder out, int[] count) {
+        if (node == null || count[0] >= 600) return;
+        count[0]++;
+        Rect bounds = new Rect();
+        node.getBoundsInScreen(bounds);
+        out.append(spaces(depth)).append(node.getClassName());
+        CharSequence label = node.getText();
+        if (label != null && label.length() > 0) {
+            out.append(" text=\"").append(escape(label.toString())).append('"');
+        }
+        CharSequence description = node.getContentDescription();
+        if (description != null && description.length() > 0) {
+            out.append(" desc=\"").append(escape(description.toString())).append('"');
+        }
+        out.append(" clickable=").append(node.isClickable())
+                .append(" bounds=[").append(bounds.left).append(',').append(bounds.top)
+                .append("][").append(bounds.right).append(',').append(bounds.bottom).append("]\n");
+        for (int i = 0; i < node.getChildCount(); i++) {
+            dumpNode(node.getChild(i), depth + 1, out, count);
+        }
+    }
+
+    private static JSONObject tap(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        if (q.containsKey("x") && q.containsKey("y")) {
+            int x = Integer.parseInt(q.get("x"));
+            int y = Integer.parseInt(q.get("y"));
+            Path path = new Path();
+            path.moveTo(x, y);
+            if (!gesture(service, path, 50)) throw new ApiException(500, "tap cancelled");
+            return ok().put("by", "coordinates").put("x", x).put("y", y);
+        }
+        String needle = required(q, "text");
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        AccessibilityNodeInfo node = findByText(root, needle, 0);
+        if (node == null) throw new ApiException(404, "text not found: " + needle);
+        AccessibilityNodeInfo clickable = node;
+        while (clickable != null && !clickable.isClickable()) clickable = clickable.getParent();
+        if (clickable == null || !clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            throw new ApiException(500, "node is not clickable: " + needle);
+        }
+        return ok().put("by", "text").put("text", needle);
+    }
+
+    private static JSONObject swipe(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        int x1 = Integer.parseInt(required(q, "x1"));
+        int y1 = Integer.parseInt(required(q, "y1"));
+        int x2 = Integer.parseInt(required(q, "x2"));
+        int y2 = Integer.parseInt(required(q, "y2"));
+        int ms;
+        try {
+            ms = Integer.parseInt(opt(q, "ms", "300"));
+        } catch (NumberFormatException e) {
+            ms = 300;
+        }
+        ms = Math.max(50, Math.min(3000, ms));
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        if (!gesture(service, path, ms)) throw new ApiException(500, "swipe cancelled");
+        return ok().put("x1", x1).put("y1", y1).put("x2", x2).put("y2", y2).put("ms", ms);
+    }
+
+    private static boolean gesture(CcAccessibilityService service, Path path, long durationMs)
+            throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) {
+            throw new ApiException(501, "gestures require Android 7+");
+        }
+        GestureDescription description = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(path, 0, durationMs))
+                .build();
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] completed = {false};
+        boolean dispatched = service.dispatchGesture(description,
+                new AccessibilityService.GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        completed[0] = true;
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, null);
+        if (!dispatched) throw new ApiException(500, "gesture dispatch failed");
+        latch.await(5, TimeUnit.SECONDS);
+        return completed[0];
+    }
+
+    private static JSONObject screenshot(Map<String, String> q) throws Exception {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            throw new ApiException(501, "screenshot requires Android 11+");
+        }
+        CcAccessibilityService service = accessibility();
+        File out = outputFile("screenshots", q.get("file"), ".png");
+        final CountDownLatch latch = new CountDownLatch(1);
+        final String[] error = {null};
+        java.util.concurrent.Executor executor = command -> MAIN.post(command);
+        service.takeScreenshot(Display.DEFAULT_DISPLAY, executor,
+                new AccessibilityService.TakeScreenshotCallback() {
+                    @Override
+                    public void onSuccess(AccessibilityService.ScreenshotResult result) {
+                        try {
+                            HardwareBuffer buffer = result.getHardwareBuffer();
+                            Bitmap bitmap = Bitmap.wrapHardwareBuffer(buffer, result.getColorSpace());
+                            if (bitmap == null) throw new IllegalStateException("cannot wrap screenshot");
+                            Bitmap copy = bitmap.copy(Bitmap.Config.ARGB_8888, false);
+                            buffer.close();
+                            if (copy == null) throw new IllegalStateException("cannot copy screenshot");
+                            try (java.io.FileOutputStream stream = new java.io.FileOutputStream(out)) {
+                                copy.compress(Bitmap.CompressFormat.PNG, 100, stream);
+                            }
+                            copy.recycle();
+                        } catch (Exception e) {
+                            error[0] = e.getMessage();
+                        } finally {
+                            latch.countDown();
+                        }
+                    }
+
+                    @Override
+                    public void onFailure(int reason) {
+                        error[0] = "screenshot failed: " + reason;
+                        latch.countDown();
+                    }
+                });
+        latch.await(20, TimeUnit.SECONDS);
+        if (error[0] != null) throw new ApiException(500, error[0]);
+        if (!out.isFile()) throw new ApiException(500, "screenshot not saved");
+        return ok().put("path", out.getAbsolutePath()).put("bytes", out.length());
+    }
+
+    private static AccessibilityNodeInfo findByText(AccessibilityNodeInfo node, String needle,
+                                                    int depth) {
+        if (node == null || depth > 30) return null;
+        CharSequence text = node.getText();
+        CharSequence description = node.getContentDescription();
+        if ((text != null && text.toString().contains(needle))
+                || (description != null && description.toString().contains(needle))) {
+            return node;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findByText(node.getChild(i), needle, depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static String spaces(int count) {
+        StringBuilder builder = new StringBuilder();
+        for (int i = 0; i < count; i++) builder.append("  ");
+        return builder.toString();
+    }
+
+    private static String escape(String value) {
+        return value.replace('"', '\'').replace('\n', ' ').replace('\r', ' ');
     }
 
     private static JSONObject location() throws Exception {

@@ -80,6 +80,7 @@ def main():
     ap.add_argument("--official-zip", required=True, help="path or URL of the official bootstrap zip")
     ap.add_argument("--glibc-dir", required=True, help="directory holding the glibc runtime libraries")
     ap.add_argument("--launcher", required=True, help="path to tooling/launcher.sh")
+    ap.add_argument("--mcp-bin", required=False, help="statically linked cc-mcp binary to bundle")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -124,6 +125,11 @@ def main():
         with open(api, "w") as f:
             f.write(CC_API)
         os.chmod(api, 0o700)
+
+        if args.mcp_bin:
+            mcp = os.path.join(root, "bin", "cc-mcp")
+            shutil.copy2(args.mcp_bin, mcp)
+            os.chmod(mcp, 0o700)
 
         login = os.path.join(root, "bin", "login")
         shutil.copy2(args.launcher, login)

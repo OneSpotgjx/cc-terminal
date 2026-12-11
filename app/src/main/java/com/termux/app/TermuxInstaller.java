@@ -224,6 +224,7 @@ final class TermuxInstaller {
                     TermuxShellEnvironment.writeEnvironmentToFile(activity);
 
                     installClaudeBinary(activity);
+                    com.termux.app.api.BundledTools.ensure(activity);
 
                     activity.runOnUiThread(whenDone);
 

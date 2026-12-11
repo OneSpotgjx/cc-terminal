@@ -28,6 +28,9 @@ public class TermuxApplication extends Application {
 
         // Start the loopback bridge the bundled shell uses for Android capabilities.
         com.termux.app.api.CcApiServer.start(context);
+        // Refresh tools that live in APK assets (works around bootstrap not
+        // being re-extracted on app updates).
+        com.termux.app.api.BundledTools.ensure(context);
 
         // Set crash handler for the app
         TermuxCrashUtils.setDefaultCrashHandler(this);

@@ -111,6 +111,13 @@ public final class McpConfigSync {
             if (!servers.containsKey(previous)) remove.add(previous);
         }
 
+        Map<String, JSONObject> all = new LinkedHashMap<>(servers);
+        JSONObject builtin = new JSONObject();
+        builtin.put("type", "stdio");
+        builtin.put("command", new File(context.getFilesDir(), "usr/bin/cc-mcp").getAbsolutePath());
+        builtin.put("args", new JSONArray());
+        all.put("cc_android", builtin);
+
         String homeJson = new File(context.getFilesDir(), "home/.claude.json").getAbsolutePath();
         String[] targets = {
                 "/storage/emulated/0/CC/.claude/.claude.json",
@@ -119,7 +126,7 @@ public final class McpConfigSync {
         int written = 0;
         for (String target : targets) {
             try {
-                mergeInto(new File(target), servers, remove);
+                mergeInto(new File(target), all, remove);
                 written++;
             } catch (Exception e) {
                 Log.e(TAG, "Failed to update " + target, e);
