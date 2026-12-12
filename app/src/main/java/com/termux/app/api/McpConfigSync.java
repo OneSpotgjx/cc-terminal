@@ -145,6 +145,7 @@ public final class McpConfigSync {
 
         boolean apiConfigured = !baseUrl.isEmpty() && !apiToken.isEmpty();
         if (apiConfigured) writeClaudeSettings(context, baseUrl, apiToken, models);
+        reverseFill(source, baseUrl, apiToken, models);
 
         List<String> remove = new ArrayList<>();
         for (String previous : readManaged()) {
@@ -189,6 +190,110 @@ public final class McpConfigSync {
         Log.i(TAG, "Applied config: mode=" + mode + ", servers=" + servers.size()
                 + ", removed=" + remove.size() + ", files=" + written);
         return result;
+    }
+
+    /**
+     * Mirror values that exist in Claude's settings back into the user file when
+     * the corresponding fields are still empty. Values in the file always win.
+     */
+    private static void reverseFill(File source, String baseUrl, String apiToken,
+                                    List<String> models) throws Exception {
+        if (!source.getAbsolutePath().equals(SOURCE)) return;
+        File settingsFile = new File("/storage/emulated/0/CC/.claude/settings.json");
+        if (!settingsFile.isFile()) return;
+        JSONObject root;
+        try {
+            root = new JSONObject(readFile(settingsFile));
+        } catch (Exception e) {
+            return;
+        }
+        JSONObject env = root.optJSONObject("env");
+        if (env == null) return;
+
+        String effectiveUrl = baseUrl.isEmpty() ? env.optString("ANTHROPIC_BASE_URL", "") : baseUrl;
+        String effectiveToken = apiToken.isEmpty()
+                ? env.optString("ANTHROPIC_AUTH_TOKEN", env.optString("ANTHROPIC_API_KEY", ""))
+                : apiToken;
+        List<String> effectiveModels = new ArrayList<>(models);
+        if (effectiveModels.isEmpty()) {
+            addModel(effectiveModels, env, "ANTHROPIC_MODEL");
+            addModel(effectiveModels, env, "ANTHROPIC_DEFAULT_SONNET_MODEL");
+            addModel(effectiveModels, env, "ANTHROPIC_DEFAULT_OPUS_MODEL");
+            addModel(effectiveModels, env, "ANTHROPIC_DEFAULT_HAIKU_MODEL");
+        }
+        if (effectiveUrl.isEmpty() && effectiveToken.isEmpty() && effectiveModels.isEmpty()) return;
+
+        List<String> lines = readLines(source);
+        boolean changed = false;
+        int modelHeader = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            String line = lines.get(i).trim();
+            Matcher urlMatcher = URL_LINE.matcher(line);
+            if (urlMatcher.matches()) {
+                if (urlMatcher.group(1).trim().isEmpty() && !effectiveUrl.isEmpty()) {
+                    lines.set(i, "URL: " + effectiveUrl);
+                    changed = true;
+                }
+                continue;
+            }
+            Matcher keyMatcher = KEY_LINE.matcher(line);
+            if (keyMatcher.matches()) {
+                if (keyMatcher.group(1).trim().isEmpty() && !effectiveToken.isEmpty()) {
+                    lines.set(i, "API key: " + effectiveToken);
+                    changed = true;
+                }
+                continue;
+            }
+            if (MODELS_LINE.matcher(line).matches()) modelHeader = i;
+        }
+
+        if (models.isEmpty() && modelHeader >= 0 && !effectiveModels.isEmpty()) {
+            int end = modelHeader + 1;
+            while (end < lines.size() && !lines.get(end).trim().isEmpty()) end++;
+            if (end == modelHeader + 1) {
+                List<String> insert = new ArrayList<>();
+                for (int i = 0; i < effectiveModels.size() && i < 4; i++) {
+                    insert.add(effectiveModels.get(i));
+                }
+                lines.addAll(modelHeader + 1, insert);
+                changed = true;
+            }
+        }
+
+        if (changed) writeLines(source, lines);
+    }
+
+    private static void addModel(List<String> models, JSONObject env, String key) {
+        String value = env.optString(key, "").trim();
+        if (!value.isEmpty() && !models.contains(value) && models.size() < 4) models.add(value);
+    }
+
+    private static List<String> readLines(File file) throws Exception {
+        List<String> lines = new ArrayList<>();
+        try (BufferedReader reader = new BufferedReader(new InputStreamReader(
+                new FileInputStream(file), StandardCharsets.UTF_8))) {
+            String line;
+            while ((line = reader.readLine()) != null) lines.add(line);
+        }
+        return lines;
+    }
+
+    private static void writeLines(File file, List<String> lines) throws Exception {
+        File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
+        try (FileOutputStream out = new FileOutputStream(tmp)) {
+            for (String line : lines) {
+                out.write(line.getBytes(StandardCharsets.UTF_8));
+                out.write('\n');
+            }
+        }
+        if (!tmp.renameTo(file)) {
+            tmp.delete();
+            throw new IllegalStateException("cannot replace " + file);
+        }
+        try {
+            android.system.Os.chmod(file.getAbsolutePath(), 0600);
+        } catch (Exception ignored) {
+        }
     }
 
     private static void finalizeMcpBlock(Map<String, JSONObject> servers, List<String> block) {

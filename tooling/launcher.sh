@@ -98,6 +98,7 @@ fi
 if [ ! -f "$CFG" ]; then
     cat > "$CFG" <<'EOF'
 # Claude Code 配置（每次启动读取，改完重启 App 生效）
+# URL / API key / 模型留空时，会自动从 .claude 里已有的配置回填
 
 # 1) 中转地址（Anthropic 兼容，https:// 开头）
 URL:
