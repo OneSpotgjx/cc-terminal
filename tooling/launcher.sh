@@ -186,12 +186,20 @@ configured() {
 }
 
 seed_notes() {
+    if [ -f "$CONF/CLAUDE.md" ] && grep -q '调用前先' "$CONF/CLAUDE.md" 2>/dev/null; then
+        rm -f "$CONF/CLAUDE.md"
+    fi
+    if [ -f "$CONF/CLAUDE.md" ] && grep -q 'CC Terminal' "$CONF/CLAUDE.md" 2>/dev/null; then
+        sed -i 's/CC Terminal/Claude Code/g' "$CONF/CLAUDE.md" 2>/dev/null
+    fi
     [ -f "$CONF/CLAUDE.md" ] && grep -q 'cc-api' "$CONF/CLAUDE.md" 2>/dev/null && return
     cat >> "$CONF/CLAUDE.md" <<'EOF'
 
-## CC Terminal Android capabilities (English)
-You are running inside a standalone Android app (CC Terminal), not the Termux
-app. The userland is Android bionic plus a bundled glibc loader.
+## Claude Code Android capabilities (English)
+You are Claude Code, running inside a standalone Android app (Claude Code), not
+the Termux app. If asked what you are, say you are Claude Code and that you are
+running in this Android app. The userland is Android bionic plus a bundled glibc
+loader.
 
 Call `cc-api '/path?query'` to use Android capabilities. The script injects the
 API token automatically and returns JSON. URL-encode query values.
@@ -213,7 +221,7 @@ API token automatically and returns JSON. URL-encode query values.
 - `/screenshot?file=` - save a PNG (Android 11+, accessibility enabled)
 - `/help` - full endpoint list
 
-Screen/tap/swipe/screenshot require the user to enable CC Terminal's
+Screen/tap/swipe/screenshot require the user to enable this app's
 accessibility service in Android settings. SMS and calls always require an
 in-app confirmation.
 
