@@ -17,6 +17,8 @@ import android.content.pm.ApplicationInfo;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
@@ -26,23 +28,39 @@ import android.hardware.SensorEventListener;
 import android.hardware.SensorManager;
 import android.hardware.camera2.CameraCharacteristics;
 import android.hardware.camera2.CameraManager;
+import android.hardware.display.DisplayManager;
+import android.hardware.display.VirtualDisplay;
+import android.location.Address;
+import android.location.Geocoder;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.media.AudioManager;
+import android.media.MediaPlayer;
+import android.media.projection.MediaProjection;
+import android.media.projection.MediaProjectionManager;
 import android.media.MediaRecorder;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Looper;
 import android.provider.AlarmClock;
+import android.provider.CallLog;
 import android.provider.CalendarContract;
 import android.provider.ContactsContract;
 import android.provider.Settings;
+import android.speech.RecognizerIntent;
 import android.provider.MediaStore;
 import android.service.notification.NotificationListenerService;
 import android.service.notification.StatusBarNotification;
 import android.speech.tts.TextToSpeech;
 import android.telephony.SmsManager;
+import android.provider.Telephony;
+import android.net.ConnectivityManager;
+import android.net.LinkProperties;
+import android.net.NetworkCapabilities;
 import android.net.Uri;
 import android.os.BatteryManager;
 import android.os.Build;
@@ -65,6 +83,7 @@ import org.json.JSONObject;
 
 import java.io.BufferedReader;
 import java.io.File;
+import java.io.FileOutputStream;
 import java.io.FileWriter;
 import java.io.InputStreamReader;
 import java.io.OutputStream;
@@ -99,6 +118,7 @@ public final class CcApiServer {
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicInteger NOTIFY_ID = new AtomicInteger(1);
     private static volatile TextToSpeech tts;
+    private static volatile MediaPlayer player;
 
     private static volatile boolean started = false;
     private static Context app;
@@ -297,6 +317,68 @@ public final class CcApiServer {
                 return alarm(q);
             case "/sensor":
                 return sensor(q);
+            case "/wait":
+                return waitForText(q);
+            case "/click-id":
+                return clickById(q);
+            case "/doubletap":
+                return doubleTap(q);
+            case "/drag":
+                return drag(q);
+            case "/pinch":
+                return pinch(q);
+            case "/scroll-until":
+                return scrollUntil(q);
+            case "/open-notifications":
+                return openSystemPanel("notifications");
+            case "/open-quick-settings":
+                return openSystemPanel("quick");
+            case "/open-settings":
+                return openSettings(q);
+            case "/ls":
+                return listDir(q);
+            case "/read-file":
+                return readTextFile(q);
+            case "/write-file":
+                return writeTextFile(q);
+            case "/share-file":
+                return shareFile(q);
+            case "/play-audio":
+                return playAudio(q);
+            case "/stop-audio":
+                return stopAudio();
+            case "/listen":
+                return listen();
+            case "/geocode":
+                return geocode(q);
+            case "/reverse-geocode":
+                return reverseGeocode(q);
+            case "/network":
+                return networkInfo();
+            case "/sensor-list":
+                return sensorList();
+            case "/ringer":
+                return ringer(q);
+            case "/app-icon":
+                return appIcon(q);
+            case "/cancel-notification":
+                return cancelNotification(q);
+            case "/cancel-all":
+                return cancelAll();
+            case "/sms-list":
+                return smsList(q);
+            case "/call-log":
+                return callLog(q);
+            case "/calendar-events":
+                return calendarEvents(q);
+            case "/install":
+                return installApk(q);
+            case "/uninstall":
+                return uninstall(q);
+            case "/screen-record":
+                return screenRecord(q);
+            case "/save-screenshot":
+                return screenshot(q);
             case "/mcp-sync":
             case "/claude-sync":
                 return McpConfigSync.sync(app);
@@ -319,7 +401,20 @@ public final class CcApiServer {
                         "GET /intent?action=&data=&package=&type=",
                         "GET /calendar?title=&begin=&end=", "GET /alarm?hour=&minute=",
                         "GET /sensor?type=accelerometer|light|proximity|gyroscope",
-                        "GET /claude-sync"}));
+                        "GET /wait?text=&timeout=", "GET /click-id?id=",
+                        "GET /doubletap?x=&y=", "GET /drag?x1=&y1=&x2=&y2=&ms=",
+                        "GET /pinch?x=&y=&dir=in|out", "GET /scroll-until?text=",
+                        "GET /open-notifications", "GET /open-quick-settings",
+                        "GET /open-settings?panel=", "GET /ls?path=",
+                        "GET /read-file?path=", "GET /write-file?path=&text=",
+                        "GET /share-file?path=", "GET /play-audio?path=", "GET /stop-audio",
+                        "GET /listen", "GET /geocode?address=", "GET /reverse-geocode?lat=&lon=",
+                        "GET /network", "GET /sensor-list", "GET /ringer?mode=",
+                        "GET /app-icon?package=", "GET /cancel-notification?key=",
+                        "GET /cancel-all", "GET /sms-list?limit=", "GET /call-log?limit=",
+                        "GET /calendar-events?limit=", "GET /install?path=",
+                        "GET /uninstall?package=", "GET /screen-record?seconds=",
+                        "GET /save-screenshot?file=", "GET /claude-sync"}));
             default:
                 throw new ApiException(404, "unknown endpoint " + path);
         }
@@ -486,6 +581,588 @@ public final class CcApiServer {
         return ok();
     }
 
+    private static JSONObject waitForText(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        String needle = required(q, "text");
+        int timeout;
+        try {
+            timeout = Integer.parseInt(opt(q, "timeout", "10"));
+        } catch (NumberFormatException e) {
+            timeout = 10;
+        }
+        timeout = Math.max(1, Math.min(60, timeout));
+        long deadline = System.currentTimeMillis() + timeout * 1000L;
+        while (System.currentTimeMillis() < deadline) {
+            AccessibilityNodeInfo root = service.getRootInActiveWindow();
+            if (root != null && findByText(root, needle, 0) != null) {
+                return ok().put("found", true).put("text", needle);
+            }
+            Thread.sleep(300);
+        }
+        throw new ApiException(504, "text not found within " + timeout + "s: " + needle);
+    }
+
+    private static JSONObject clickById(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        String id = required(q, "id");
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        AccessibilityNodeInfo node = findById(root, id, 0);
+        if (node == null) throw new ApiException(404, "view id not found: " + id);
+        AccessibilityNodeInfo target = node;
+        while (target != null && !target.isClickable()) target = target.getParent();
+        if (target == null || !target.performAction(AccessibilityNodeInfo.ACTION_CLICK)) {
+            throw new ApiException(500, "view is not clickable: " + id);
+        }
+        return ok().put("id", id);
+    }
+
+    private static JSONObject doubleTap(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        int x = Integer.parseInt(required(q, "x"));
+        int y = Integer.parseInt(required(q, "y"));
+        Path path = new Path();
+        path.moveTo(x, y);
+        if (!gesture(service, path, 50)) throw new ApiException(500, "first tap cancelled");
+        Thread.sleep(80);
+        if (!gesture(service, path, 50)) throw new ApiException(500, "second tap cancelled");
+        return ok().put("x", x).put("y", y);
+    }
+
+    private static JSONObject drag(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        int x1 = Integer.parseInt(required(q, "x1"));
+        int y1 = Integer.parseInt(required(q, "y1"));
+        int x2 = Integer.parseInt(required(q, "x2"));
+        int y2 = Integer.parseInt(required(q, "y2"));
+        int ms;
+        try {
+            ms = Integer.parseInt(opt(q, "ms", "800"));
+        } catch (NumberFormatException e) {
+            ms = 800;
+        }
+        ms = Math.max(100, Math.min(5000, ms));
+        Path path = new Path();
+        path.moveTo(x1, y1);
+        path.lineTo(x2, y2);
+        if (!gesture(service, path, ms)) throw new ApiException(500, "drag cancelled");
+        return ok().put("ms", ms);
+    }
+
+    private static JSONObject pinch(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        int x = Integer.parseInt(required(q, "x"));
+        int y = Integer.parseInt(required(q, "y"));
+        boolean zoomOut = "out".equalsIgnoreCase(opt(q, "dir", "out"));
+        int from = zoomOut ? 80 : 260;
+        int to = zoomOut ? 260 : 80;
+        Path first = new Path();
+        first.moveTo(x - from, y);
+        first.lineTo(x - to, y);
+        Path second = new Path();
+        second.moveTo(x + from, y);
+        second.lineTo(x + to, y);
+        GestureDescription description = new GestureDescription.Builder()
+                .addStroke(new GestureDescription.StrokeDescription(first, 0, 300))
+                .addStroke(new GestureDescription.StrokeDescription(second, 0, 300))
+                .build();
+        final CountDownLatch latch = new CountDownLatch(1);
+        final boolean[] done = {false};
+        boolean dispatched = service.dispatchGesture(description,
+                new AccessibilityService.GestureResultCallback() {
+                    @Override
+                    public void onCompleted(GestureDescription gestureDescription) {
+                        done[0] = true;
+                        latch.countDown();
+                    }
+
+                    @Override
+                    public void onCancelled(GestureDescription gestureDescription) {
+                        latch.countDown();
+                    }
+                }, null);
+        if (!dispatched) throw new ApiException(500, "pinch dispatch failed");
+        latch.await(5, TimeUnit.SECONDS);
+        if (!done[0]) throw new ApiException(500, "pinch cancelled");
+        return ok().put("dir", zoomOut ? "out" : "in");
+    }
+
+    private static JSONObject scrollUntil(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        String needle = required(q, "text");
+        int attempts;
+        try {
+            attempts = Integer.parseInt(opt(q, "attempts", "10"));
+        } catch (NumberFormatException e) {
+            attempts = 10;
+        }
+        attempts = Math.max(1, Math.min(50, attempts));
+        for (int i = 0; i < attempts; i++) {
+            AccessibilityNodeInfo root = service.getRootInActiveWindow();
+            if (root != null && findByText(root, needle, 0) != null) {
+                return ok().put("found", true).put("attempts", i);
+            }
+            AccessibilityNodeInfo scrollable = findScrollable(root, 0);
+            if (scrollable == null) throw new ApiException(404, "no scrollable view");
+            if (!scrollable.performAction(AccessibilityNodeInfo.ACTION_SCROLL_FORWARD)) {
+                throw new ApiException(500, "scroll action failed");
+            }
+            Thread.sleep(350);
+        }
+        throw new ApiException(504, "text not found after " + attempts + " scrolls: " + needle);
+    }
+
+    private static JSONObject openSystemPanel(String panel) throws Exception {
+        CcAccessibilityService service = accessibility();
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            throw new ApiException(501, "requires Android 12+");
+        }
+        int action = "quick".equals(panel)
+                ? AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS
+                : AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS;
+        if (!service.performGlobalAction(action)) throw new ApiException(500, "global action failed");
+        return ok().put("panel", panel);
+    }
+
+    private static JSONObject openSettings(Map<String, String> q) throws Exception {
+        String panel = opt(q, "panel", "settings").toLowerCase(Locale.ROOT);
+        Intent intent;
+        switch (panel) {
+            case "wifi": intent = new Intent(Settings.ACTION_WIFI_SETTINGS); break;
+            case "bluetooth": intent = new Intent(Settings.ACTION_BLUETOOTH_SETTINGS); break;
+            case "location": intent = new Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS); break;
+            case "notifications": intent = new Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS); break;
+            case "app": {
+                String pkg = required(q, "package");
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + pkg));
+                break;
+            }
+            default: intent = new Intent(Settings.ACTION_SETTINGS); break;
+        }
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("panel", panel);
+    }
+
+    private static JSONObject listDir(Map<String, String> q) throws Exception {
+        File dir = userFile(opt(q, "path", "/storage/emulated/0/CC"));
+        if (!dir.isDirectory()) throw new ApiException(404, "not a directory: " + dir);
+        File[] files = dir.listFiles();
+        JSONArray list = new JSONArray();
+        if (files != null) {
+            java.util.Arrays.sort(files, java.util.Comparator.comparing(File::getName));
+            for (File file : files) {
+                if (list.length() >= 500) break;
+                list.put(new JSONObject()
+                        .put("name", file.getName())
+                        .put("dir", file.isDirectory())
+                        .put("size", file.length())
+                        .put("mtime", file.lastModified()));
+            }
+        }
+        return ok().put("path", dir.getAbsolutePath()).put("entries", list);
+    }
+
+    private static JSONObject readTextFile(Map<String, String> q) throws Exception {
+        File file = userFile(required(q, "path"));
+        if (!file.isFile()) throw new ApiException(404, "not a file: " + file);
+        if (file.length() > 262_144) throw new ApiException(413, "file is larger than 256 KiB");
+        String text = readFile(file);
+        return ok().put("path", file.getAbsolutePath()).put("text", text);
+    }
+
+    private static JSONObject writeTextFile(Map<String, String> q) throws Exception {
+        File file = userFile(required(q, "path"));
+        String text = required(q, "text");
+        File parent = file.getParentFile();
+        if (parent != null && !parent.isDirectory() && !parent.mkdirs()) {
+            throw new ApiException(500, "cannot create " + parent);
+        }
+        try (FileOutputStream out = new FileOutputStream(file)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        }
+        return ok().put("path", file.getAbsolutePath()).put("bytes", file.length());
+    }
+
+    private static JSONObject shareFile(Map<String, String> q) throws Exception {
+        File file = userFile(required(q, "path"));
+        if (!file.isFile()) throw new ApiException(404, "not a file: " + file);
+        Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".ccfiles", file);
+        Intent send = new Intent(Intent.ACTION_SEND);
+        send.setType("application/octet-stream");
+        send.putExtra(Intent.EXTRA_STREAM, uri);
+        send.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        Intent chooser = Intent.createChooser(send, "Share file");
+        chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(chooser);
+        return ok().put("path", file.getAbsolutePath());
+    }
+
+    private static JSONObject playAudio(Map<String, String> q) throws Exception {
+        File file = userFile(required(q, "path"));
+        if (!file.isFile()) throw new ApiException(404, "not a file: " + file);
+        synchronized (CcApiServer.class) {
+            if (player != null) {
+                try {
+                    player.stop();
+                    player.release();
+                } catch (Exception ignored) {
+                }
+                player = null;
+            }
+            MediaPlayer created = new MediaPlayer();
+            created.setDataSource(file.getAbsolutePath());
+            created.prepare();
+            created.start();
+            player = created;
+        }
+        return ok().put("path", file.getAbsolutePath());
+    }
+
+    private static JSONObject stopAudio() {
+        synchronized (CcApiServer.class) {
+            if (player != null) {
+                try {
+                    player.stop();
+                    player.release();
+                } catch (Exception ignored) {
+                }
+                player = null;
+            }
+        }
+        return ok();
+    }
+
+    private static JSONObject listen() throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.RECORD_AUDIO)) {
+            throw new ApiException(403, "microphone permission denied");
+        }
+        Intent intent = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        intent.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        intent.putExtra(RecognizerIntent.EXTRA_PROMPT, "Speak now");
+        int result = UiBridge.startForResult(intent, 60);
+        if (result != Activity.RESULT_OK) throw new ApiException(408, "speech recognition canceled");
+        return ok();
+    }
+
+    private static JSONObject geocode(Map<String, String> q) throws Exception {
+        String address = required(q, "address");
+        Geocoder geocoder = new Geocoder(app, Locale.getDefault());
+        List<Address> results = geocoder.getFromLocationName(address, 1);
+        if (results == null || results.isEmpty()) throw new ApiException(404, "address not found");
+        Address first = results.get(0);
+        return ok().put("latitude", first.getLatitude())
+                .put("longitude", first.getLongitude())
+                .put("address", String.valueOf(first.getAddressLine(0)));
+    }
+
+    private static JSONObject reverseGeocode(Map<String, String> q) throws Exception {
+        double latitude = Double.parseDouble(required(q, "lat"));
+        double longitude = Double.parseDouble(required(q, "lon"));
+        Geocoder geocoder = new Geocoder(app, Locale.getDefault());
+        List<Address> results = geocoder.getFromLocation(latitude, longitude, 1);
+        if (results == null || results.isEmpty()) throw new ApiException(404, "no address at this location");
+        Address first = results.get(0);
+        return ok().put("address", String.valueOf(first.getAddressLine(0)));
+    }
+
+    private static JSONObject networkInfo() throws Exception {
+        ConnectivityManager manager =
+                (ConnectivityManager) app.getSystemService(Context.CONNECTIVITY_SERVICE);
+        if (manager == null) throw new ApiException(500, "connectivity service unavailable");
+        android.net.Network network = manager.getActiveNetwork();
+        JSONObject info = ok();
+        if (network == null) return info.put("connected", false);
+        NetworkCapabilities capabilities = manager.getNetworkCapabilities(network);
+        info.put("connected", true);
+        if (capabilities != null) {
+            info.put("wifi", capabilities.hasTransport(NetworkCapabilities.TRANSPORT_WIFI))
+                    .put("cellular", capabilities.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR))
+                    .put("vpn", capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN))
+                    .put("ethernet", capabilities.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET));
+        }
+        LinkProperties properties = manager.getLinkProperties(network);
+        if (properties != null) {
+            JSONArray addresses = new JSONArray();
+            for (android.net.LinkAddress address : properties.getLinkAddresses()) {
+                addresses.put(address.getAddress().getHostAddress());
+            }
+            JSONArray dns = new JSONArray();
+            for (java.net.InetAddress server : properties.getDnsServers()) {
+                dns.put(server.getHostAddress());
+            }
+            info.put("addresses", addresses).put("dns", dns);
+        }
+        return info;
+    }
+
+    private static JSONObject sensorList() throws Exception {
+        SensorManager manager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
+        if (manager == null) throw new ApiException(500, "sensor service unavailable");
+        JSONArray list = new JSONArray();
+        for (Sensor sensor : manager.getSensorList(Sensor.TYPE_ALL)) {
+            list.put(new JSONObject()
+                    .put("name", sensor.getName())
+                    .put("type", sensor.getType())
+                    .put("vendor", sensor.getVendor())
+                    .put("version", sensor.getVersion()));
+        }
+        return ok().put("count", list.length()).put("sensors", list);
+    }
+
+    private static JSONObject ringer(Map<String, String> q) throws Exception {
+        AudioManager audio = (AudioManager) app.getSystemService(Context.AUDIO_SERVICE);
+        if (audio == null) throw new ApiException(500, "audio service unavailable");
+        String mode = opt(q, "mode", "");
+        if (mode.isEmpty()) {
+            int current = audio.getRingerMode();
+            String name = current == AudioManager.RINGER_MODE_SILENT ? "silent"
+                    : current == AudioManager.RINGER_MODE_VIBRATE ? "vibrate" : "normal";
+            return ok().put("mode", name);
+        }
+        int value;
+        switch (mode.toLowerCase(Locale.ROOT)) {
+            case "silent": value = AudioManager.RINGER_MODE_SILENT; break;
+            case "vibrate": value = AudioManager.RINGER_MODE_VIBRATE; break;
+            default: value = AudioManager.RINGER_MODE_NORMAL; break;
+        }
+        try {
+            audio.setRingerMode(value);
+        } catch (SecurityException e) {
+            throw new ApiException(403, "do-not-disturb permission is required");
+        }
+        return ok().put("mode", mode);
+    }
+
+    private static JSONObject appIcon(Map<String, String> q) throws Exception {
+        String pkg = required(q, "package");
+        Drawable icon = app.getPackageManager().getApplicationIcon(pkg);
+        int width = Math.max(1, icon.getIntrinsicWidth());
+        int height = Math.max(1, icon.getIntrinsicHeight());
+        Bitmap bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(bitmap);
+        icon.setBounds(0, 0, width, height);
+        icon.draw(canvas);
+        File out = outputFile("icons", null, ".png");
+        try (FileOutputStream stream = new FileOutputStream(out)) {
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, stream);
+        }
+        bitmap.recycle();
+        return ok().put("path", out.getAbsolutePath()).put("bytes", out.length());
+    }
+
+    private static JSONObject cancelNotification(Map<String, String> q) throws Exception {
+        CcNotificationListener listener = CcNotificationListener.get();
+        if (listener == null) throw new ApiException(403, "grant notification access first");
+        String key = required(q, "key");
+        listener.cancelNotification(key);
+        return ok().put("key", key);
+    }
+
+    private static JSONObject cancelAll() throws Exception {
+        CcNotificationListener listener = CcNotificationListener.get();
+        if (listener == null) throw new ApiException(403, "grant notification access first");
+        listener.cancelAllNotifications();
+        return ok();
+    }
+
+    private static File userFile(String path) {
+        if (path == null || path.trim().isEmpty()) throw new ApiException(400, "path required");
+        File file = new File(path.trim());
+        if (!file.isAbsolute()) file = new File("/storage/emulated/0/CC", path.trim());
+        String absolute = file.getAbsolutePath();
+        if (absolute.contains("..")) throw new ApiException(400, "invalid path");
+        if (!(absolute.startsWith("/storage/emulated/0/")
+                || absolute.startsWith("/data/data/com.zzh.cc/files/"))) {
+            throw new ApiException(403, "path outside the allowed roots");
+        }
+        return file;
+    }
+
+    private static AccessibilityNodeInfo findById(AccessibilityNodeInfo node, String id, int depth) {
+        if (node == null || depth > 30) return null;
+        String viewId = node.getViewIdResourceName();
+        if (viewId != null && viewId.contains(id)) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findById(node.getChild(i), id, depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static JSONObject smsList(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.READ_SMS)) {
+            throw new ApiException(403, "read-sms permission denied");
+        }
+        int limit;
+        try {
+            limit = Integer.parseInt(opt(q, "limit", "30"));
+        } catch (NumberFormatException e) {
+            limit = 30;
+        }
+        limit = Math.max(1, Math.min(200, limit));
+        JSONArray list = new JSONArray();
+        try (android.database.Cursor cursor = app.getContentResolver().query(
+                Telephony.Sms.Inbox.CONTENT_URI,
+                new String[]{Telephony.Sms.ADDRESS, Telephony.Sms.BODY, Telephony.Sms.DATE},
+                null, null, Telephony.Sms.DATE + " DESC")) {
+            while (cursor != null && cursor.moveToNext() && list.length() < limit) {
+                list.put(new JSONObject()
+                        .put("from", cursor.getString(0))
+                        .put("text", cursor.getString(1))
+                        .put("date", cursor.getLong(2)));
+            }
+        }
+        return ok().put("count", list.length()).put("messages", list);
+    }
+
+    private static JSONObject callLog(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.READ_CALL_LOG)) {
+            throw new ApiException(403, "read-call-log permission denied");
+        }
+        int limit;
+        try {
+            limit = Integer.parseInt(opt(q, "limit", "30"));
+        } catch (NumberFormatException e) {
+            limit = 30;
+        }
+        limit = Math.max(1, Math.min(200, limit));
+        JSONArray list = new JSONArray();
+        try (android.database.Cursor cursor = app.getContentResolver().query(
+                CallLog.Calls.CONTENT_URI,
+                new String[]{CallLog.Calls.NUMBER, CallLog.Calls.TYPE,
+                        CallLog.Calls.DATE, CallLog.Calls.DURATION},
+                null, null, CallLog.Calls.DATE + " DESC")) {
+            while (cursor != null && cursor.moveToNext() && list.length() < limit) {
+                int type = cursor.getInt(1);
+                String direction = type == CallLog.Calls.INCOMING_TYPE ? "incoming"
+                        : type == CallLog.Calls.OUTGOING_TYPE ? "outgoing"
+                        : type == CallLog.Calls.MISSED_TYPE ? "missed"
+                        : type == CallLog.Calls.REJECTED_TYPE ? "rejected"
+                        : type == CallLog.Calls.BLOCKED_TYPE ? "blocked" : String.valueOf(type);
+                list.put(new JSONObject()
+                        .put("number", cursor.getString(0))
+                        .put("type", direction)
+                        .put("date", cursor.getLong(2))
+                        .put("duration", cursor.getLong(3)));
+            }
+        }
+        return ok().put("count", list.length()).put("calls", list);
+    }
+
+    private static JSONObject calendarEvents(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.READ_CALENDAR)) {
+            throw new ApiException(403, "read-calendar permission denied");
+        }
+        int limit;
+        try {
+            limit = Integer.parseInt(opt(q, "limit", "50"));
+        } catch (NumberFormatException e) {
+            limit = 50;
+        }
+        limit = Math.max(1, Math.min(200, limit));
+        JSONArray list = new JSONArray();
+        try (android.database.Cursor cursor = app.getContentResolver().query(
+                CalendarContract.Events.CONTENT_URI,
+                new String[]{CalendarContract.Events.TITLE,
+                        CalendarContract.Events.DTSTART, CalendarContract.Events.DTEND},
+                null, null, CalendarContract.Events.DTSTART + " ASC")) {
+            while (cursor != null && cursor.moveToNext() && list.length() < limit) {
+                list.put(new JSONObject()
+                        .put("title", cursor.getString(0))
+                        .put("begin", cursor.getLong(1))
+                        .put("end", cursor.getLong(2)));
+            }
+        }
+        return ok().put("count", list.length()).put("events", list);
+    }
+
+    private static JSONObject installApk(Map<String, String> q) throws Exception {
+        File file = userFile(required(q, "path"));
+        if (!file.isFile()) throw new ApiException(404, "not a file: " + file);
+        Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".ccfiles", file);
+        Intent intent = new Intent(Intent.ACTION_VIEW);
+        intent.setDataAndType(uri, "application/vnd.android.package-archive");
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("path", file.getAbsolutePath());
+    }
+
+    private static JSONObject uninstall(Map<String, String> q) throws Exception {
+        String pkg = required(q, "package");
+        Intent intent = new Intent(Intent.ACTION_DELETE, Uri.parse("package:" + pkg));
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("package", pkg);
+    }
+
+    private static JSONObject screenRecord(Map<String, String> q) throws Exception {
+        MediaProjectionManager manager =
+                (MediaProjectionManager) app.getSystemService(Context.MEDIA_PROJECTION_SERVICE);
+        if (manager == null) throw new ApiException(500, "screen capture service unavailable");
+        int seconds;
+        try {
+            seconds = Integer.parseInt(opt(q, "seconds", "10"));
+        } catch (NumberFormatException e) {
+            seconds = 10;
+        }
+        seconds = Math.max(1, Math.min(120, seconds));
+        int result = UiBridge.startForResult(manager.createScreenCaptureIntent(), 60);
+        Intent permissionData = UiBridge.lastResultData();
+        if (result != Activity.RESULT_OK || permissionData == null) {
+            throw new ApiException(408, "screen capture permission denied");
+        }
+        File out = outputFile("videos", q.get("file"), ".mp4");
+        DisplayMetrics metrics = app.getResources().getDisplayMetrics();
+        int width = Math.max(2, metrics.widthPixels & ~1);
+        int height = Math.max(2, metrics.heightPixels & ~1);
+        MediaRecorder recorder = null;
+        MediaProjection projection = null;
+        VirtualDisplay display = null;
+        try {
+            recorder = new MediaRecorder();
+            recorder.setVideoSource(MediaRecorder.VideoSource.SURFACE);
+            recorder.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+            recorder.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
+            recorder.setVideoSize(width, height);
+            recorder.setVideoFrameRate(30);
+            recorder.setVideoEncodingBitRate(8_000_000);
+            recorder.setOutputFile(out.getAbsolutePath());
+            recorder.prepare();
+            projection = manager.getMediaProjection(result, permissionData);
+            display = projection.createVirtualDisplay("cc-record", width, height,
+                    metrics.densityDpi, DisplayManager.VIRTUAL_DISPLAY_FLAG_AUTO_MIRROR,
+                    recorder.getSurface(), null, null);
+            recorder.start();
+            Thread.sleep(seconds * 1000L);
+            recorder.stop();
+        } catch (Exception e) {
+            throw new ApiException(500, "screen recording failed: " + e.getMessage());
+        } finally {
+            if (recorder != null) {
+                try {
+                    recorder.release();
+                } catch (Exception ignored) {
+                }
+            }
+            if (display != null) {
+                try {
+                    display.release();
+                } catch (Exception ignored) {
+                }
+            }
+            if (projection != null) {
+                try {
+                    projection.stop();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+        return ok().put("path", out.getAbsolutePath()).put("bytes", out.length())
+                .put("seconds", seconds);
+    }
+
     private static JSONObject speak(Map<String, String> q) throws Exception {
         String text = required(q, "text");
         String language = opt(q, "lang", "zh");
@@ -564,7 +1241,8 @@ public final class CcApiServer {
                         .put("title", title.equals("null") ? "" : title)
                         .put("text", text.equals("null") ? "" : text)
                         .put("time", item.getPostTime())
-                        .put("id", item.getId()));
+                        .put("id", item.getId())
+                        .put("key", item.getKey()));
             }
         }
         return ok().put("count", list.length()).put("notifications", list);

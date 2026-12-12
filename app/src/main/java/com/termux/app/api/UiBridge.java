@@ -28,6 +28,7 @@ public final class UiBridge {
     private static final Map<Integer, Integer> RESULT_CODES = new ConcurrentHashMap<>();
 
     private static volatile Activity activity;
+    private static volatile Intent lastResultData;
 
     private UiBridge() {}
 
@@ -92,7 +93,12 @@ public final class UiBridge {
         return result == null ? Activity.RESULT_CANCELED : result;
     }
 
-    public static void onActivityResult(int requestCode, int resultCode) {
+    public static Intent lastResultData() {
+        return lastResultData;
+    }
+
+    public static void onActivityResult(int requestCode, int resultCode, Intent data) {
+        lastResultData = data;
         RESULT_CODES.put(requestCode, resultCode);
         CountDownLatch latch = RESULT_WAITERS.get(requestCode);
         if (latch != null) latch.countDown();

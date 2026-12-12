@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -77,10 +78,84 @@ var tools = []tool{
 	toolDef("add_calendar_event", "Open the calendar editor with a new event.", map[string]interface{}{"title": strProp("Event title"), "begin": intProp("Start epoch ms"), "end": intProp("End epoch ms")}, "title"),
 	toolDef("set_alarm", "Create an alarm in the clock app.", map[string]interface{}{"hour": intProp("0-23"), "minute": intProp("0-59"), "message": strProp("Optional label")}, "hour", "minute"),
 	toolDef("read_sensor", "Read one sensor sample: accelerometer, light, proximity or gyroscope.", map[string]interface{}{"type": strProp("Sensor name")}),
+	toolDef("wait_for_text", "Wait until the given text appears on screen.", map[string]interface{}{"text": strProp("Text to wait for"), "timeout": intProp("Seconds (1-60)")}, "text"),
+	toolDef("click_by_id", "Click the first view whose resource id contains the string.", map[string]interface{}{"id": strProp("View resource id substring")}, "id"),
+	toolDef("double_tap", "Double-tap at coordinates.", map[string]interface{}{"x": intProp("X"), "y": intProp("Y")}, "x", "y"),
+	toolDef("drag", "Drag from one point to another.", map[string]interface{}{"x1": intProp("Start X"), "y1": intProp("Start Y"), "x2": intProp("End X"), "y2": intProp("End Y"), "ms": intProp("Duration ms")}, "x1", "y1", "x2", "y2"),
+	toolDef("pinch", "Pinch to zoom in or out at a point.", map[string]interface{}{"x": intProp("Center X"), "y": intProp("Center Y"), "direction": strProp("in or out")}, "x", "y"),
+	toolDef("scroll_until", "Scroll until the text appears.", map[string]interface{}{"text": strProp("Text to find"), "attempts": intProp("Max scrolls")}, "text"),
+	toolDef("open_notifications", "Open the notification shade.", nil),
+	toolDef("open_quick_settings", "Open the quick settings panel.", nil),
+	toolDef("open_settings", "Open a system settings panel.", map[string]interface{}{"panel": strProp("wifi/bluetooth/location/notifications/app/settings"), "package": strProp("Package for panel=app")}),
+	toolDef("list_dir", "List a directory.", map[string]interface{}{"path": strProp("Directory path")}),
+	toolDef("read_file", "Read a UTF-8 text file up to 256 KiB.", map[string]interface{}{"path": strProp("File path")}, "path"),
+	toolDef("write_file", "Write a UTF-8 text file.", map[string]interface{}{"path": strProp("File path"), "text": strProp("Content")}, "path", "text"),
+	toolDef("share_file", "Share a file through the system share sheet.", map[string]interface{}{"path": strProp("File path")}, "path"),
+	toolDef("play_audio", "Play an audio file.", map[string]interface{}{"path": strProp("Audio file path")}, "path"),
+	toolDef("stop_audio", "Stop playback.", nil),
+	toolDef("listen", "Open speech recognition and return after the user speaks.", nil),
+	toolDef("geocode", "Convert an address to coordinates.", map[string]interface{}{"address": strProp("Address text")}, "address"),
+	toolDef("reverse_geocode", "Convert coordinates to an address.", map[string]interface{}{"lat": numProp("Latitude"), "lon": numProp("Longitude")}, "lat", "lon"),
+	toolDef("network_info", "Active network transports, IP addresses and DNS.", nil),
+	toolDef("sensor_list", "List all sensors.", nil),
+	toolDef("ringer_mode", "Get or set the ringer mode.", map[string]interface{}{"mode": strProp("silent/vibrate/normal; omit to read")}),
+	toolDef("app_icon", "Save an app icon PNG under CC/icons.", map[string]interface{}{"package": strProp("Package name")}, "package"),
+	toolDef("cancel_notification", "Cancel one notification by key.", map[string]interface{}{"key": strProp("Notification key")}, "key"),
+	toolDef("cancel_all_notifications", "Cancel all notifications.", nil),
+	toolDef("list_sms", "List recent SMS messages.", map[string]interface{}{"limit": intProp("Max 200")}),
+	toolDef("list_call_log", "List recent calls.", map[string]interface{}{"limit": intProp("Max 200")}),
+	toolDef("list_calendar_events", "List calendar events.", map[string]interface{}{"limit": intProp("Max 200")}),
+	toolDef("install_apk", "Open the package installer for an APK.", map[string]interface{}{"path": strProp("APK path")}, "path"),
+	toolDef("uninstall_app", "Open the uninstall dialog for an app.", map[string]interface{}{"package": strProp("Package name")}, "package"),
+	toolDef("screen_record", "Record the screen to an MP4 (asks for capture permission).", map[string]interface{}{"seconds": intProp("1-120"), "file": strProp("Optional file name")}),
+	toolDef("save_screenshot", "Save a screenshot PNG.", map[string]interface{}{"file": strProp("Optional file name")}),
+}
+
+type simpleTool struct {
+	path   string
+	params map[string]string
+}
+
+var simpleTools = map[string]simpleTool{
+	"wait_for_text":            {"/wait", map[string]string{"timeout": "timeout", "text": "text"}},
+	"click_by_id":              {"/click-id", map[string]string{"id": "id"}},
+	"double_tap":               {"/doubletap", map[string]string{"x": "x", "y": "y"}},
+	"drag":                     {"/drag", map[string]string{"x1": "x1", "y1": "y1", "x2": "x2", "y2": "y2", "ms": "ms"}},
+	"pinch":                    {"/pinch", map[string]string{"x": "x", "y": "y", "direction": "dir"}},
+	"scroll_until":             {"/scroll-until", map[string]string{"text": "text", "attempts": "attempts"}},
+	"open_notifications":       {"/open-notifications", map[string]string{}},
+	"open_quick_settings":      {"/open-quick-settings", map[string]string{}},
+	"open_settings":            {"/open-settings", map[string]string{"panel": "panel", "package": "package"}},
+	"list_dir":                 {"/ls", map[string]string{"path": "path"}},
+	"read_file":                {"/read-file", map[string]string{"path": "path"}},
+	"write_file":               {"/write-file", map[string]string{"path": "path", "text": "text"}},
+	"share_file":               {"/share-file", map[string]string{"path": "path"}},
+	"play_audio":               {"/play-audio", map[string]string{"path": "path"}},
+	"stop_audio":               {"/stop-audio", map[string]string{}},
+	"listen":                   {"/listen", map[string]string{}},
+	"geocode":                  {"/geocode", map[string]string{"address": "address"}},
+	"reverse_geocode":          {"/reverse-geocode", map[string]string{"lat": "lat", "lon": "lon"}},
+	"network_info":             {"/network", map[string]string{}},
+	"sensor_list":              {"/sensor-list", map[string]string{}},
+	"ringer_mode":              {"/ringer", map[string]string{"mode": "mode"}},
+	"app_icon":                 {"/app-icon", map[string]string{"package": "package"}},
+	"cancel_notification":      {"/cancel-notification", map[string]string{"key": "key"}},
+	"cancel_all_notifications": {"/cancel-all", map[string]string{}},
+	"list_sms":                 {"/sms-list", map[string]string{"limit": "limit"}},
+	"list_call_log":            {"/call-log", map[string]string{"limit": "limit"}},
+	"list_calendar_events":     {"/calendar-events", map[string]string{"limit": "limit"}},
+	"install_apk":              {"/install", map[string]string{"path": "path"}},
+	"uninstall_app":            {"/uninstall", map[string]string{"package": "package"}},
+	"screen_record":            {"/screen-record", map[string]string{"seconds": "seconds", "file": "file"}},
+	"save_screenshot":          {"/save-screenshot", map[string]string{"file": "file"}},
 }
 
 func strProp(desc string) map[string]interface{} {
 	return map[string]interface{}{"type": "string", "description": desc}
+}
+
+func numProp(desc string) map[string]interface{} {
+	return map[string]interface{}{"type": "number", "description": desc}
 }
 
 func intProp(desc string) map[string]interface{} {
@@ -175,6 +250,23 @@ func rpcError(code int, message string) map[string]interface{} {
 	return map[string]interface{}{"code": code, "message": message}
 }
 
+func argText(args map[string]interface{}, key string) string {
+	if args == nil {
+		return ""
+	}
+	switch value := args[key].(type) {
+	case string:
+		return value
+	case float64:
+		return strconv.FormatFloat(value, 'f', -1, 64)
+	case bool:
+		return strconv.FormatBool(value)
+	case int:
+		return strconv.Itoa(value)
+	}
+	return ""
+}
+
 func argString(args map[string]interface{}, key string) string {
 	if args == nil {
 		return ""
@@ -207,6 +299,14 @@ func argInt(args map[string]interface{}, key string) (int, bool) {
 
 func runTool(name string, args map[string]interface{}) (string, bool) {
 	q := url.Values{}
+	if spec, ok := simpleTools[name]; ok {
+		for arg, key := range spec.params {
+			if value := argText(args, arg); value != "" {
+				q.Set(key, value)
+			}
+		}
+		return call(spec.path, q)
+	}
 	switch name {
 	case "device_info":
 		return call("/device", q)
