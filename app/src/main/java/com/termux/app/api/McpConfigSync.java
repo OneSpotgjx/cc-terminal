@@ -394,7 +394,7 @@ public final class McpConfigSync {
         }
         File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+            out.write(pretty(root).getBytes(StandardCharsets.UTF_8));
         }
         if (!tmp.renameTo(file)) {
             tmp.delete();
@@ -458,7 +458,7 @@ public final class McpConfigSync {
         }
         File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(root.toString(2).getBytes(StandardCharsets.UTF_8));
+            out.write(pretty(root).getBytes(StandardCharsets.UTF_8));
         }
         if (!tmp.renameTo(file)) {
             tmp.delete();
@@ -496,7 +496,7 @@ public final class McpConfigSync {
         }
         File tmp = new File(file.getAbsolutePath() + ".cc-tmp");
         try (FileOutputStream out = new FileOutputStream(tmp)) {
-            out.write(array.toString(2).getBytes(StandardCharsets.UTF_8));
+            out.write(pretty(array).getBytes(StandardCharsets.UTF_8));
         }
         if (!tmp.renameTo(file)) {
             tmp.delete();
@@ -506,6 +506,14 @@ public final class McpConfigSync {
             android.system.Os.chmod(file.getAbsolutePath(), 0600);
         } catch (Exception ignored) {
         }
+    }
+
+    private static String pretty(JSONObject object) throws Exception {
+        return object.toString(2).replace("\\/", "/");
+    }
+
+    private static String pretty(JSONArray array) throws Exception {
+        return array.toString(2).replace("\\/", "/");
     }
 
     private static String readFile(File file) throws Exception {
