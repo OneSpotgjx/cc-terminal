@@ -6,8 +6,8 @@ TOKEN_FILE="$PREFIX/../cc-api.token"
 if [ "$#" -eq 0 ]; then
   echo "usage: cc-api '/path?query'"
   echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate"
-  echo "           /location /record /camera /contacts /sms /call /screen /tap /swipe /screenshot
-  echo "           /type /longpress /back /home /recents /scroll""
+  echo "           /location /record /camera /contacts /sms /call /screen /tap /swipe /screenshot"
+  echo "           /type /longpress /back /home /recents /scroll"
   echo "           /claude-sync /help"
   exit 1
 fi
