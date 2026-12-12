@@ -88,6 +88,12 @@ GitHub Actions：手动运行 `Release APK` workflow，填版本号即可。流�
 
 本地构建需要 JDK 17、Android SDK 36、NDK 29、Go 1.22、Python 3、patchelf。
 
+## 贡献者
+
+- **OneSpotgjx** — 项目发起与维护
+- **Claude（Anthropic）** — 代码实现、调试与文档协助
+- [Termux](https://github.com/termux/termux-app) 上游作者与贡献者 — 终端底座
+
 ## 许可证
 
 本项目基于 [Termux](https://github.com/termux/termux-app)（GPLv3）修改，按 GPLv3
