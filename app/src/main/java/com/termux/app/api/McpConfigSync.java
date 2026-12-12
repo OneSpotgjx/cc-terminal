@@ -146,6 +146,7 @@ public final class McpConfigSync {
         boolean apiConfigured = !baseUrl.isEmpty() && !apiToken.isEmpty();
         if (apiConfigured) writeClaudeSettings(context, baseUrl, apiToken, models);
         reverseFill(source, baseUrl, apiToken, models);
+        ensurePermissionHint(source);
 
         List<String> remove = new ArrayList<>();
         for (String previous : readManaged()) {
@@ -190,6 +191,30 @@ public final class McpConfigSync {
         Log.i(TAG, "Applied config: mode=" + mode + ", servers=" + servers.size()
                 + ", removed=" + remove.size() + ", files=" + written);
         return result;
+    }
+
+    /** Insert a warning comment above the permission line when it is missing. */
+    private static void ensurePermissionHint(File source) throws Exception {
+        if (!source.getAbsolutePath().equals(SOURCE)) return;
+        List<String> lines = readLines(source);
+        int index = -1;
+        for (int i = 0; i < lines.size(); i++) {
+            if (MODE_LINE.matcher(lines.get(i).trim()).matches()) {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0) return;
+        String hint = "# 权限：normal = 普通（有审批）；bypass = 跳过所有权限确认（危险）";
+        if (index > 0) {
+            String previous = lines.get(index - 1).trim();
+            if (previous.startsWith("#") && previous.contains("bypass")
+                    && (previous.contains("危险") || previous.toLowerCase().contains("dangerous"))) {
+                return;
+            }
+        }
+        lines.add(index, hint);
+        writeLines(source, lines);
     }
 
     /**
