@@ -59,6 +59,12 @@ var tools = []tool{
 	toolDef("tap", "Tap a UI element by text/content description, or at x/y coordinates.", map[string]interface{}{"text": strProp("Text to find"), "x": intProp("X coordinate"), "y": intProp("Y coordinate")}),
 	toolDef("swipe", "Swipe from (x1,y1) to (x2,y2) over duration milliseconds.", map[string]interface{}{"x1": intProp("Start X"), "y1": intProp("Start Y"), "x2": intProp("End X"), "y2": intProp("End Y"), "ms": intProp("Duration ms")}, "x1", "y1", "x2", "y2"),
 	toolDef("screenshot", "Capture the screen to a PNG file under CC/screenshots (Android 11+; accessibility service must be enabled).", map[string]interface{}{"file": strProp("Optional file name")}),
+	toolDef("type_text", "Set text in the focused editable field (use after tapping an input).", map[string]interface{}{"text": strProp("Text to type")}, "text"),
+	toolDef("long_press", "Long-press a UI element by text, or at x/y.", map[string]interface{}{"text": strProp("Text to find"), "x": intProp("X coordinate"), "y": intProp("Y coordinate")}),
+	toolDef("back", "Perform the global Back action.", nil),
+	toolDef("home", "Go to the home screen.", nil),
+	toolDef("recents", "Open the recent-tasks screen.", nil),
+	toolDef("scroll", "Scroll the focused or first scrollable view.", map[string]interface{}{"direction": strProp("down or up"), "text": strProp("Optional anchor text")}),
 }
 
 func strProp(desc string) map[string]interface{} {
@@ -250,6 +256,21 @@ func runTool(name string, args map[string]interface{}) (string, bool) {
 		}
 	case "screenshot":
 		q.Set("file", argString(args, "file"))
+	case "type_text":
+		q.Set("text", argString(args, "text"))
+	case "long_press":
+		q.Set("text", argString(args, "text"))
+		if x, ok := argInt(args, "x"); ok {
+			q.Set("x", fmt.Sprintf("%d", x))
+		}
+		if y, ok := argInt(args, "y"); ok {
+			q.Set("y", fmt.Sprintf("%d", y))
+		}
+	case "back", "home", "recents":
+		// no arguments
+	case "scroll":
+		q.Set("dir", argString(args, "direction"))
+		q.Set("text", argString(args, "text"))
 	default:
 		return "unknown tool: " + name, true
 	}
@@ -283,6 +304,18 @@ func runTool(name string, args map[string]interface{}) (string, bool) {
 		path = "/swipe"
 	case "screenshot":
 		path = "/screenshot"
+	case "type_text":
+		path = "/type"
+	case "long_press":
+		path = "/longpress"
+	case "back":
+		path = "/back"
+	case "home":
+		path = "/home"
+	case "recents":
+		path = "/recents"
+	case "scroll":
+		path = "/scroll"
 	}
 	return call(path, q)
 }

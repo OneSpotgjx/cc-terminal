@@ -245,6 +245,18 @@ public final class CcApiServer {
                 return swipe(q);
             case "/screenshot":
                 return screenshot(q);
+            case "/type":
+                return typeText(q);
+            case "/longpress":
+                return longPress(q);
+            case "/back":
+                return globalAction(AccessibilityService.GLOBAL_ACTION_BACK, "back");
+            case "/home":
+                return globalAction(AccessibilityService.GLOBAL_ACTION_HOME, "home");
+            case "/recents":
+                return globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "recents");
+            case "/scroll":
+                return scroll(q);
             case "/mcp-sync":
             case "/claude-sync":
                 return McpConfigSync.sync(app);
@@ -258,7 +270,9 @@ public final class CcApiServer {
                         "GET /camera?file=", "GET /contacts?q=",
                         "GET /sms?to=&text=", "GET /call?number=",
                         "GET /screen", "GET /tap?text=|x=&y=", "GET /swipe?x1=&y1=&x2=&y2=&ms=",
-                        "GET /screenshot?file=", "GET /claude-sync"}));
+                        "GET /screenshot?file=", "GET /type?text=", "GET /longpress?text=|x=&y=",
+                        "GET /back", "GET /home", "GET /recents", "GET /scroll?dir=down|up",
+                        "GET /claude-sync"}));
             default:
                 throw new ApiException(404, "unknown endpoint " + path);
         }
@@ -578,6 +592,94 @@ public final class CcApiServer {
         if (error[0] != null) throw new ApiException(500, error[0]);
         if (!out.isFile()) throw new ApiException(500, "screenshot not saved");
         return ok().put("path", out.getAbsolutePath()).put("bytes", out.length());
+    }
+
+    private static JSONObject typeText(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        String text = required(q, "text");
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        AccessibilityNodeInfo target = root == null ? null : root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+        if (target == null) target = findEditable(root, 0);
+        if (target == null) throw new ApiException(404, "no editable field is focused");
+        Bundle arguments = new Bundle();
+        arguments.putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, text);
+        if (!target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, arguments)) {
+            throw new ApiException(500, "ACTION_SET_TEXT failed");
+        }
+        return ok().put("typed", text.length());
+    }
+
+    private static JSONObject longPress(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        if (q.containsKey("x") && q.containsKey("y")) {
+            int x = Integer.parseInt(q.get("x"));
+            int y = Integer.parseInt(q.get("y"));
+            Path path = new Path();
+            path.moveTo(x, y);
+            if (!gesture(service, path, 700)) throw new ApiException(500, "long press cancelled");
+            return ok().put("by", "coordinates").put("x", x).put("y", y);
+        }
+        String needle = required(q, "text");
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        AccessibilityNodeInfo node = findByText(root, needle, 0);
+        if (node == null) throw new ApiException(404, "text not found: " + needle);
+        AccessibilityNodeInfo target = node;
+        while (target != null && !target.isLongClickable()) target = target.getParent();
+        if (target == null || !target.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) {
+            throw new ApiException(500, "node is not long-clickable: " + needle);
+        }
+        return ok().put("by", "text").put("text", needle);
+    }
+
+    private static JSONObject globalAction(int action, String name) throws Exception {
+        CcAccessibilityService service = accessibility();
+        if (!service.performGlobalAction(action)) {
+            throw new ApiException(500, "global action failed: " + name);
+        }
+        return ok().put("action", name);
+    }
+
+    private static JSONObject scroll(Map<String, String> q) throws Exception {
+        CcAccessibilityService service = accessibility();
+        String direction = opt(q, "dir", "down");
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        AccessibilityNodeInfo target = null;
+        if (q.containsKey("text")) {
+            AccessibilityNodeInfo node = findByText(root, q.get("text"), 0);
+            target = node;
+            while (target != null && !target.isScrollable()) target = target.getParent();
+        } else if (root != null) {
+            AccessibilityNodeInfo focus = root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT);
+            target = focus;
+            while (target != null && !target.isScrollable()) target = target.getParent();
+            if (target == null) target = findScrollable(root, 0);
+        }
+        if (target == null) throw new ApiException(404, "no scrollable view found");
+        int action = direction.equalsIgnoreCase("up")
+                ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+        if (!target.performAction(action)) throw new ApiException(500, "scroll action failed");
+        return ok().put("dir", direction);
+    }
+
+    private static AccessibilityNodeInfo findEditable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 30) return null;
+        if (node.isEditable()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findEditable(node.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
+    }
+
+    private static AccessibilityNodeInfo findScrollable(AccessibilityNodeInfo node, int depth) {
+        if (node == null || depth > 30) return null;
+        if (node.isScrollable()) return node;
+        for (int i = 0; i < node.getChildCount(); i++) {
+            AccessibilityNodeInfo found = findScrollable(node.getChild(i), depth + 1);
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static AccessibilityNodeInfo findByText(AccessibilityNodeInfo node, String needle,
