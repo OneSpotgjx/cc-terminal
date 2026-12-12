@@ -119,7 +119,12 @@ API key:
 #   多个服务器之间用空行隔开；有的 3 行、有的 2 行都可以
 EOF
 fi
-"$PREFIX/bin/cc-api" '/claude-sync' >/dev/null 2>&1 || true
+i=0
+while [ "$i" -lt 5 ]; do
+    "$PREFIX/bin/cc-api" '/claude-sync' >/dev/null 2>&1 && break
+    sleep 1
+    i=$((i + 1))
+done
 
 valid_json_text() {
     case "$1" in
