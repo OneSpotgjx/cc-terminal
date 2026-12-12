@@ -8,6 +8,8 @@ if [ "$#" -eq 0 ]; then
   echo "endpoints: /ping /device /open /notify /clipboard /toast /share /apps /volume /vibrate"
   echo "           /location /record /camera /contacts /sms /call /screen /tap /swipe /screenshot"
   echo "           /type /longpress /back /home /recents /scroll"
+  echo "           /speak /flashlight /foreground /notifications /app-info /force-stop"
+  echo "           /brightness /video /intent /calendar /alarm /sensor"
   echo "           /claude-sync /help"
   exit 1
 fi

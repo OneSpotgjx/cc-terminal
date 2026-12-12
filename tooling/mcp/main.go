@@ -65,6 +65,18 @@ var tools = []tool{
 	toolDef("home", "Go to the home screen.", nil),
 	toolDef("recents", "Open the recent-tasks screen.", nil),
 	toolDef("scroll", "Scroll the focused or first scrollable view.", map[string]interface{}{"direction": strProp("down or up"), "text": strProp("Optional anchor text")}),
+	toolDef("speak", "Speak text with the system text-to-speech engine.", map[string]interface{}{"text": strProp("Text to speak"), "lang": strProp("zh or en")}, "text"),
+	toolDef("flashlight", "Turn the camera flashlight on or off.", map[string]interface{}{"state": strProp("on or off")}),
+	toolDef("foreground_app", "Package name of the app currently in the foreground.", nil),
+	toolDef("list_notifications", "List active notifications.", map[string]interface{}{"limit": intProp("1-100")}),
+	toolDef("app_info", "Installed app label, version and timestamps.", map[string]interface{}{"package": strProp("Package name")}, "package"),
+	toolDef("force_stop", "Kill an app's background processes.", map[string]interface{}{"package": strProp("Package name")}, "package"),
+	toolDef("set_brightness", "Set screen brightness 0-100 (needs the modify-system-settings grant).", map[string]interface{}{"level": intProp("0-100")}, "level"),
+	toolDef("record_video", "Record a video with the system camera app.", map[string]interface{}{"file": strProp("Optional file name")}),
+	toolDef("send_intent", "Start an activity by action/data/package.", map[string]interface{}{"action": strProp("Intent action"), "data": strProp("Data URI"), "package": strProp("Package"), "type": strProp("MIME type")}),
+	toolDef("add_calendar_event", "Open the calendar editor with a new event.", map[string]interface{}{"title": strProp("Event title"), "begin": intProp("Start epoch ms"), "end": intProp("End epoch ms")}, "title"),
+	toolDef("set_alarm", "Create an alarm in the clock app.", map[string]interface{}{"hour": intProp("0-23"), "minute": intProp("0-59"), "message": strProp("Optional label")}, "hour", "minute"),
+	toolDef("read_sensor", "Read one sensor sample: accelerometer, light, proximity or gyroscope.", map[string]interface{}{"type": strProp("Sensor name")}),
 }
 
 func strProp(desc string) map[string]interface{} {
@@ -271,6 +283,50 @@ func runTool(name string, args map[string]interface{}) (string, bool) {
 	case "scroll":
 		q.Set("dir", argString(args, "direction"))
 		q.Set("text", argString(args, "text"))
+	case "speak":
+		q.Set("text", argString(args, "text"))
+		q.Set("lang", argString(args, "lang"))
+	case "flashlight":
+		q.Set("state", argString(args, "state"))
+	case "foreground_app":
+		return call("/foreground", q)
+	case "list_notifications":
+		if limit, ok := argInt(args, "limit"); ok {
+			q.Set("limit", fmt.Sprintf("%d", limit))
+		}
+	case "app_info":
+		q.Set("package", argString(args, "package"))
+	case "force_stop":
+		q.Set("package", argString(args, "package"))
+	case "set_brightness":
+		if level, ok := argInt(args, "level"); ok {
+			q.Set("level", fmt.Sprintf("%d", level))
+		}
+	case "record_video":
+		q.Set("file", argString(args, "file"))
+	case "send_intent":
+		q.Set("action", argString(args, "action"))
+		q.Set("data", argString(args, "data"))
+		q.Set("package", argString(args, "package"))
+		q.Set("type", argString(args, "type"))
+	case "add_calendar_event":
+		q.Set("title", argString(args, "title"))
+		if begin, ok := argInt(args, "begin"); ok {
+			q.Set("begin", fmt.Sprintf("%d", begin))
+		}
+		if end, ok := argInt(args, "end"); ok {
+			q.Set("end", fmt.Sprintf("%d", end))
+		}
+	case "set_alarm":
+		if hour, ok := argInt(args, "hour"); ok {
+			q.Set("hour", fmt.Sprintf("%d", hour))
+		}
+		if minute, ok := argInt(args, "minute"); ok {
+			q.Set("minute", fmt.Sprintf("%d", minute))
+		}
+		q.Set("message", argString(args, "message"))
+	case "read_sensor":
+		q.Set("type", argString(args, "type"))
 	default:
 		return "unknown tool: " + name, true
 	}
@@ -316,6 +372,30 @@ func runTool(name string, args map[string]interface{}) (string, bool) {
 		path = "/recents"
 	case "scroll":
 		path = "/scroll"
+	case "speak":
+		path = "/speak"
+	case "flashlight":
+		path = "/flashlight"
+	case "foreground_app":
+		path = "/foreground"
+	case "list_notifications":
+		path = "/notifications"
+	case "app_info":
+		path = "/app-info"
+	case "force_stop":
+		path = "/force-stop"
+	case "set_brightness":
+		path = "/brightness"
+	case "record_video":
+		path = "/video"
+	case "send_intent":
+		path = "/intent"
+	case "add_calendar_event":
+		path = "/calendar"
+	case "set_alarm":
+		path = "/alarm"
+	case "read_sensor":
+		path = "/sensor"
 	}
 	return call(path, q)
 }

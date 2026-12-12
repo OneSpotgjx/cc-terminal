@@ -4,6 +4,7 @@ import android.Manifest;
 import android.accessibilityservice.AccessibilityService;
 import android.accessibilityservice.GestureDescription;
 import android.app.Activity;
+import android.app.ActivityManager;
 import android.app.Notification;
 import android.app.NotificationChannel;
 import android.app.NotificationManager;
@@ -13,11 +14,18 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.Path;
 import android.graphics.Rect;
 import android.hardware.HardwareBuffer;
+import android.hardware.Sensor;
+import android.hardware.SensorEvent;
+import android.hardware.SensorEventListener;
+import android.hardware.SensorManager;
+import android.hardware.camera2.CameraCharacteristics;
+import android.hardware.camera2.CameraManager;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
@@ -26,8 +34,14 @@ import android.media.MediaRecorder;
 import android.net.Uri;
 import android.os.Bundle;
 import android.os.Looper;
+import android.provider.AlarmClock;
+import android.provider.CalendarContract;
 import android.provider.ContactsContract;
+import android.provider.Settings;
 import android.provider.MediaStore;
+import android.service.notification.NotificationListenerService;
+import android.service.notification.StatusBarNotification;
+import android.speech.tts.TextToSpeech;
 import android.telephony.SmsManager;
 import android.net.Uri;
 import android.os.BatteryManager;
@@ -64,6 +78,7 @@ import java.nio.charset.StandardCharsets;
 import java.security.SecureRandom;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
@@ -83,6 +98,7 @@ public final class CcApiServer {
     private static final String CHANNEL_ID = "cc-api";
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
     private static final AtomicInteger NOTIFY_ID = new AtomicInteger(1);
+    private static volatile TextToSpeech tts;
 
     private static volatile boolean started = false;
     private static Context app;
@@ -257,6 +273,30 @@ public final class CcApiServer {
                 return globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "recents");
             case "/scroll":
                 return scroll(q);
+            case "/speak":
+                return speak(q);
+            case "/flashlight":
+                return flashlight(q);
+            case "/foreground":
+                return foreground();
+            case "/notifications":
+                return notifications(q);
+            case "/app-info":
+                return appInfo(q);
+            case "/force-stop":
+                return forceStop(q);
+            case "/brightness":
+                return brightness(q);
+            case "/video":
+                return recordVideo(q);
+            case "/intent":
+                return sendIntent(q);
+            case "/calendar":
+                return calendarEvent(q);
+            case "/alarm":
+                return alarm(q);
+            case "/sensor":
+                return sensor(q);
             case "/mcp-sync":
             case "/claude-sync":
                 return McpConfigSync.sync(app);
@@ -272,6 +312,13 @@ public final class CcApiServer {
                         "GET /screen", "GET /tap?text=|x=&y=", "GET /swipe?x1=&y1=&x2=&y2=&ms=",
                         "GET /screenshot?file=", "GET /type?text=", "GET /longpress?text=|x=&y=",
                         "GET /back", "GET /home", "GET /recents", "GET /scroll?dir=down|up",
+                        "GET /speak?text=&lang=", "GET /flashlight?state=on|off",
+                        "GET /foreground", "GET /notifications?limit=",
+                        "GET /app-info?package=", "GET /force-stop?package=",
+                        "GET /brightness?level=0-100", "GET /video?file=",
+                        "GET /intent?action=&data=&package=&type=",
+                        "GET /calendar?title=&begin=&end=", "GET /alarm?hour=&minute=",
+                        "GET /sensor?type=accelerometer|light|proximity|gyroscope",
                         "GET /claude-sync"}));
             default:
                 throw new ApiException(404, "unknown endpoint " + path);
@@ -437,6 +484,243 @@ public final class CcApiServer {
             vibrator.vibrate(duration);
         }
         return ok();
+    }
+
+    private static JSONObject speak(Map<String, String> q) throws Exception {
+        String text = required(q, "text");
+        String language = opt(q, "lang", "zh");
+        Locale locale = language.toLowerCase(Locale.ROOT).startsWith("en")
+                ? Locale.US : Locale.SIMPLIFIED_CHINESE;
+        synchronized (CcApiServer.class) {
+            if (tts == null) {
+                final CountDownLatch latch = new CountDownLatch(1);
+                final boolean[] ready = {false};
+                tts = new TextToSpeech(app, status -> {
+                    ready[0] = status == TextToSpeech.SUCCESS;
+                    latch.countDown();
+                });
+                latch.await(10, TimeUnit.SECONDS);
+                if (!ready[0]) throw new ApiException(500, "text-to-speech initialization failed");
+            }
+            tts.setLanguage(locale);
+            tts.speak(text, TextToSpeech.QUEUE_FLUSH, null, "cc-api");
+        }
+        return ok().put("chars", text.length());
+    }
+
+    private static JSONObject flashlight(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.CAMERA)) {
+            throw new ApiException(403, "camera permission denied");
+        }
+        CameraManager manager = (CameraManager) app.getSystemService(Context.CAMERA_SERVICE);
+        if (manager == null) throw new ApiException(500, "camera service unavailable");
+        String torchId = null;
+        for (String id : manager.getCameraIdList()) {
+            Boolean available = manager.getCameraCharacteristics(id)
+                    .get(CameraCharacteristics.FLASH_INFO_AVAILABLE);
+            if (Boolean.TRUE.equals(available)) {
+                torchId = id;
+                break;
+            }
+        }
+        if (torchId == null) throw new ApiException(501, "no flashlight");
+        boolean on = !"off".equalsIgnoreCase(opt(q, "state", "on"));
+        manager.setTorchMode(torchId, on);
+        return ok().put("on", on);
+    }
+
+    private static JSONObject foreground() throws Exception {
+        CcAccessibilityService service = accessibility();
+        AccessibilityNodeInfo root = service.getRootInActiveWindow();
+        String pkg = root == null ? "" : String.valueOf(root.getPackageName());
+        return ok().put("package", pkg);
+    }
+
+    private static JSONObject notifications(Map<String, String> q) throws Exception {
+        CcNotificationListener listener = CcNotificationListener.get();
+        if (listener == null) {
+            throw new ApiException(403, "grant notification access to this app in system settings first");
+        }
+        int limit;
+        try {
+            limit = Integer.parseInt(opt(q, "limit", "30"));
+        } catch (NumberFormatException e) {
+            limit = 30;
+        }
+        limit = Math.max(1, Math.min(100, limit));
+        JSONArray list = new JSONArray();
+        StatusBarNotification[] active = listener.getActiveNotifications();
+        if (active != null) {
+            for (StatusBarNotification item : active) {
+                if (list.length() >= limit) break;
+                android.app.Notification notification = item.getNotification();
+                Bundle extras = notification == null ? null : notification.extras;
+                String title = extras == null ? "" : String.valueOf(
+                        extras.getCharSequence(android.app.Notification.EXTRA_TITLE));
+                String text = extras == null ? "" : String.valueOf(
+                        extras.getCharSequence(android.app.Notification.EXTRA_TEXT));
+                list.put(new JSONObject()
+                        .put("package", item.getPackageName())
+                        .put("title", title.equals("null") ? "" : title)
+                        .put("text", text.equals("null") ? "" : text)
+                        .put("time", item.getPostTime())
+                        .put("id", item.getId()));
+            }
+        }
+        return ok().put("count", list.length()).put("notifications", list);
+    }
+
+    private static JSONObject appInfo(Map<String, String> q) throws Exception {
+        String pkg = required(q, "package");
+        PackageManager pm = app.getPackageManager();
+        ApplicationInfo info = pm.getApplicationInfo(pkg, 0);
+        PackageInfo packageInfo = pm.getPackageInfo(pkg, 0);
+        return ok().put("package", pkg)
+                .put("label", String.valueOf(pm.getApplicationLabel(info)))
+                .put("version", packageInfo.versionName == null ? "" : packageInfo.versionName)
+                .put("first_install", packageInfo.firstInstallTime)
+                .put("last_update", packageInfo.lastUpdateTime)
+                .put("system", (info.flags & ApplicationInfo.FLAG_SYSTEM) != 0);
+    }
+
+    private static JSONObject forceStop(Map<String, String> q) throws Exception {
+        String pkg = required(q, "package");
+        ActivityManager manager = (ActivityManager) app.getSystemService(Context.ACTIVITY_SERVICE);
+        if (manager == null) throw new ApiException(500, "activity service unavailable");
+        manager.killBackgroundProcesses(pkg);
+        return ok().put("package", pkg).put("note", "background processes only");
+    }
+
+    private static JSONObject brightness(Map<String, String> q) throws Exception {
+        int level;
+        try {
+            level = Integer.parseInt(required(q, "level"));
+        } catch (NumberFormatException e) {
+            throw new ApiException(400, "level must be 0-100");
+        }
+        level = Math.max(0, Math.min(100, level));
+        if (!Settings.System.canWrite(app)) {
+            Intent intent = new Intent(Settings.ACTION_MANAGE_WRITE_SETTINGS,
+                    Uri.parse("package:" + app.getPackageName()));
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            app.startActivity(intent);
+            throw new ApiException(403, "grant the modify-system-settings permission, then retry");
+        }
+        Settings.System.putInt(app.getContentResolver(),
+                Settings.System.SCREEN_BRIGHTNESS_MODE, Settings.System.SCREEN_BRIGHTNESS_MODE_MANUAL);
+        int value = Math.max(1, Math.round(255 * level / 100f));
+        Settings.System.putInt(app.getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, value);
+        return ok().put("level", level);
+    }
+
+    private static JSONObject recordVideo(Map<String, String> q) throws Exception {
+        File out = outputFile("videos", q.get("file"), ".mp4");
+        Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".ccfiles", out);
+        Intent intent = new Intent(MediaStore.ACTION_VIDEO_CAPTURE);
+        intent.putExtra(MediaStore.EXTRA_OUTPUT, uri);
+        intent.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        int result = UiBridge.startForResult(intent, 300);
+        if (result != Activity.RESULT_OK) throw new ApiException(408, "video recording canceled or timed out");
+        if (!out.isFile()) throw new ApiException(500, "camera returned no file");
+        return ok().put("path", out.getAbsolutePath()).put("bytes", out.length());
+    }
+
+    private static JSONObject sendIntent(Map<String, String> q) throws Exception {
+        String action = opt(q, "action", "");
+        String data = opt(q, "data", "");
+        String pkg = opt(q, "package", "");
+        String type = opt(q, "type", "");
+        if (action.isEmpty() && data.isEmpty()) throw new ApiException(400, "action or data required");
+        Intent intent = new Intent(action.isEmpty() ? Intent.ACTION_VIEW : action);
+        if (!data.isEmpty()) intent.setData(Uri.parse(data));
+        if (!pkg.isEmpty()) intent.setPackage(pkg);
+        if (!type.isEmpty()) intent.setType(type);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        try {
+            app.startActivity(intent);
+        } catch (android.content.ActivityNotFoundException e) {
+            throw new ApiException(404, "no activity handles this intent");
+        }
+        return ok();
+    }
+
+    private static JSONObject calendarEvent(Map<String, String> q) throws Exception {
+        String title = required(q, "title");
+        long now = System.currentTimeMillis();
+        long begin;
+        long end;
+        try {
+            begin = Long.parseLong(opt(q, "begin", String.valueOf(now + 3_600_000L)));
+            end = Long.parseLong(opt(q, "end", String.valueOf(begin + 3_600_000L)));
+        } catch (NumberFormatException e) {
+            throw new ApiException(400, "begin/end must be epoch milliseconds");
+        }
+        Intent intent = new Intent(Intent.ACTION_INSERT)
+                .setData(CalendarContract.Events.CONTENT_URI)
+                .putExtra(CalendarContract.Events.TITLE, title)
+                .putExtra(CalendarContract.EXTRA_EVENT_BEGIN_TIME, begin)
+                .putExtra(CalendarContract.EXTRA_EVENT_END_TIME, end);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("title", title).put("begin", begin).put("end", end);
+    }
+
+    private static JSONObject alarm(Map<String, String> q) throws Exception {
+        int hour;
+        int minute;
+        try {
+            hour = Integer.parseInt(required(q, "hour"));
+            minute = Integer.parseInt(required(q, "minute"));
+        } catch (NumberFormatException e) {
+            throw new ApiException(400, "hour/minute must be integers");
+        }
+        if (hour < 0 || hour > 23 || minute < 0 || minute > 59) {
+            throw new ApiException(400, "hour 0-23, minute 0-59");
+        }
+        Intent intent = new Intent(AlarmClock.ACTION_SET_ALARM)
+                .putExtra(AlarmClock.EXTRA_HOUR, hour)
+                .putExtra(AlarmClock.EXTRA_MINUTES, minute);
+        String message = opt(q, "message", "");
+        if (!message.isEmpty()) intent.putExtra(AlarmClock.EXTRA_MESSAGE, message);
+        intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+        app.startActivity(intent);
+        return ok().put("hour", hour).put("minute", minute);
+    }
+
+    private static JSONObject sensor(Map<String, String> q) throws Exception {
+        String typeName = opt(q, "type", "accelerometer").toLowerCase(Locale.ROOT);
+        int type;
+        switch (typeName) {
+            case "light": type = Sensor.TYPE_LIGHT; break;
+            case "proximity": type = Sensor.TYPE_PROXIMITY; break;
+            case "gyroscope": type = Sensor.TYPE_GYROSCOPE; break;
+            default: type = Sensor.TYPE_ACCELEROMETER; break;
+        }
+        SensorManager manager = (SensorManager) app.getSystemService(Context.SENSOR_SERVICE);
+        if (manager == null) throw new ApiException(500, "sensor service unavailable");
+        Sensor sensor = manager.getDefaultSensor(type);
+        if (sensor == null) throw new ApiException(501, "sensor not available: " + typeName);
+        final CountDownLatch latch = new CountDownLatch(1);
+        final float[][] values = {null};
+        SensorEventListener listener = new SensorEventListener() {
+            @Override
+            public void onSensorChanged(SensorEvent event) {
+                if (values[0] == null) {
+                    values[0] = event.values.clone();
+                    latch.countDown();
+                }
+            }
+
+            @Override
+            public void onAccuracyChanged(Sensor sensor, int accuracy) {}
+        };
+        manager.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL);
+        latch.await(5, TimeUnit.SECONDS);
+        manager.unregisterListener(listener);
+        if (values[0] == null) throw new ApiException(504, "no sensor event received");
+        JSONArray array = new JSONArray();
+        for (float value : values[0]) array.put(value);
+        return ok().put("type", typeName).put("values", array);
     }
 
     private static CcAccessibilityService accessibility() {
@@ -786,6 +1070,9 @@ public final class CcApiServer {
     }
 
     private static JSONObject camera(Map<String, String> q) throws Exception {
+        if (!UiBridge.ensurePermissions(Manifest.permission.CAMERA)) {
+            throw new ApiException(403, "camera permission denied");
+        }
         File out = outputFile("photos", q.get("file"), ".jpg");
         Uri uri = FileProvider.getUriForFile(app, app.getPackageName() + ".ccfiles", out);
         Intent intent = new Intent(MediaStore.ACTION_IMAGE_CAPTURE);
