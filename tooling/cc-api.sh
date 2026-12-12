@@ -10,6 +10,12 @@ if [ "$#" -eq 0 ]; then
   echo "           /type /longpress /back /home /recents /scroll"
   echo "           /speak /flashlight /foreground /notifications /app-info /force-stop"
   echo "           /brightness /video /intent /calendar /alarm /sensor"
+  echo "           /wait /click-id /doubletap /drag /pinch /scroll-until"
+  echo "           /open-notifications /open-quick-settings /open-settings"
+  echo "           /ls /read-file /write-file /share-file /play-audio /stop-audio /listen"
+  echo "           /geocode /reverse-geocode /network /sensor-list /ringer /app-icon"
+  echo "           /cancel-notification /cancel-all /sms-list /call-log /calendar-events"
+  echo "           /install /uninstall /screen-record /save-screenshot"
   echo "           /claude-sync /help"
   exit 1
 fi
