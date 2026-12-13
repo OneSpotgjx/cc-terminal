@@ -281,7 +281,7 @@ while :; do
     read -r choice
     case "${choice:-1}" in
         1) ask_settings && start_claude "$@" ;;
-        2) exec "$PREFIX/bin/bash" -l ;;
+        2) echo "输入 exit 可返回本菜单"; "$PREFIX/bin/bash" -l ;;
         3) exit 0 ;;
         *) echo "请输入 1-3" ;;
     esac
