@@ -100,38 +100,49 @@ fi
 # Unified user configuration: permission mode plus MCP servers, re-read on
 # every launch.
 CFG="$CC_HOME/claude配置.txt"
-if [ ! -f "$CFG" ] && [ -f "$CC_HOME/mcp.txt" ]; then
-    {
-        echo '# 从 mcp.txt 迁移'
-        echo '权限: normal'
-        echo
-        echo '[mcp]'
-        cat "$CC_HOME/mcp.txt"
-    } > "$CFG"
-fi
-if [ ! -f "$CFG" ]; then
-    cat > "$CFG" <<'EOF'
-# Claude Code 配置（每次启动读取，改完重启 App 生效）
-# URL / API key / 模型留空时，会自动从 .claude 里已有的配置回填
+# Treat an empty file as missing too, otherwise a failed write leaves the user
+# with a 0-byte file and no examples.
+if [ ! -s "$CFG" ]; then
+    if [ -f "$CC_HOME/mcp.txt" ]; then
+        {
+            echo '# 从 mcp.txt 迁移'
+            echo '权限: normal'
+            echo
+            echo '[mcp]'
+            cat "$CC_HOME/mcp.txt"
+        } > "$CFG"
+    else
+        cat > "$CFG" <<'EOF'
+# Claude Code 配置（每次启动读取，改完重新打开 App 生效）
+# URL / API key / 模型留空时，会自动使用 App 里已经填好的配置
 
-# 1) 中转地址（Anthropic 兼容，https:// 开头）
+# 1) 接口地址（支持 http:// 或 https://）
+#    示例：URL: https://api.example.com
 URL:
 
-# 2) API key
+# 2) 密钥（API key）
+#    示例：API key: sk-xxxxxxxxxxxxxxxx
 API key:
 
 # 3) 模型名称，最多 4 个，每行一个
+#    示例：模型名称: claude-sonnet-4-5
 模型名称:
 
-# 4) 权限：normal = 普通（有审批）；bypass = 跳过所有确认（危险）
+# 4) 权限：normal = 普通（每次操作要确认）；bypass = 跳过确认（危险）
 权限: normal
 
 [mcp]
-# 外部 MCP 服务器（可选）
+# 外部 MCP 服务器（可选），没有就留空
 # 写法一（单行）：名称 | 地址 | token(可选)
+#    示例：my-tools | https://example.com/mcp | optional-token
 # 写法二（多行）：名称一行、地址一行、token 可选第三行
-#   多个服务器之间用空行隔开；有的 3 行、有的 2 行都可以
+#    多个服务器之间用空行隔开
 EOF
+    fi
+    if [ ! -s "$CFG" ]; then
+        echo "⚠️ 无法写入配置示例：$CFG"
+        echo "    请检查存储空间或 App 的存储权限，然后重新打开 App。"
+    fi
 fi
 i=0
 while [ "$i" -lt 5 ]; do
@@ -261,7 +272,7 @@ seed_notes() {
     if [ -f "$md" ] && grep -q '^## Claude Code Android capabilities (English)' "$md" 2>/dev/null; then
         rm -f "$md"
     fi
-    [ -f "$md" ] && return
+    [ -s "$md" ] && return
     cat > "$md" <<'EOF'
 # CLAUDE.md — Android Standalone Claude Code
 
@@ -307,6 +318,10 @@ Bias toward caution and simplicity over cleverness on non-trivial tasks:
 - Language & Mobile Layout: Reply in concise Simplified Chinese. Lead with the answer/result, keep code lines short (~60-80 chars) to avoid horizontal scrolling on mobile, and bold key paths, statuses, and values.
 - Context Hygiene: Keep instructions focused; use `/compact` or `/clear` before context grows bloated or when switching unrelated tasks instead of pushing through noisy context.
 EOF
+    if [ ! -s "$md" ]; then
+        echo "⚠️ 无法写入 $md"
+        echo "    请检查存储空间或 App 的存储权限，然后重新打开 App。"
+    fi
 }
 
 start_claude() {
