@@ -20,9 +20,21 @@ request_storage() {
         --es com.zzh.cc.app.reload_style storage \
         com.zzh.cc >/dev/null 2>&1
     i=0
-    while [ "$i" -lt 60 ]; do
+    while [ "$i" -lt 10 ]; do
         storage_ok && return 0
-        [ "$i" = 5 ] && echo "等待你在系统弹窗中允许“文件和媒体”权限…"
+        sleep 1
+        i=$((i + 1))
+    done
+    echo "没有弹出授权窗口，正在为你打开“所有文件访问权限”设置页…"
+    echo "请把“授予管理所有文件的权限”开关打开，然后按返回键回到 App。"
+    am start -a android.settings.MANAGE_APP_ALL_FILES_ACCESS_PERMISSION \
+        -d "package:com.zzh.cc" >/dev/null 2>&1 ||
+        am start -a android.settings.APPLICATION_DETAILS_SETTINGS \
+            -d "package:com.zzh.cc" >/dev/null 2>&1
+    i=0
+    while [ "$i" -lt 90 ]; do
+        storage_ok && { echo "✅ 存储权限已开启。"; return 0; }
+        [ "$i" = 40 ] && echo "设置页没打开的话，请手动到：系统设置 → 应用 → Claude Code → 权限，开启“文件和媒体/所有文件访问”。"
         sleep 1
         i=$((i + 1))
     done
@@ -30,11 +42,13 @@ request_storage() {
 }
 
 if ! storage_ok; then
-    echo "CC Terminal 需要“文件和媒体”权限，用来保存配置和工作区。"
-    echo "请在系统弹窗中允许；没有弹窗时可到 系统设置 → 应用 → CC Terminal → 权限 打开。"
+    echo "⚠️  Claude Code 需要“文件和媒体”权限，用来保存配置和工作区。"
+    echo "    没有这个权限，配置只能放在 App 私有目录，卸载后就会丢失。"
     if ! request_storage; then
         echo
-        echo "未获得共享存储权限，回退到应用私有目录。"
+        echo "⚠️  未获得共享存储权限，配置将保存在 App 私有目录，卸载 App 后丢失。"
+        echo "    想改用共享目录：到 系统设置 → 应用 → Claude Code → 权限，"
+        echo "    开启“文件和媒体/所有文件访问”后，重新打开 App 即可。"
         CC_HOME="$HOME"
         CONF="$HOME/.claude"
     fi
@@ -140,7 +154,7 @@ ask_settings() {
     echo "     Claude Code · 配置向导（共 3 步）"
     echo "=========================================="
     echo "开始前请准备好这 3 样东西（在 API 服务商后台都能找到）："
-    echo "  ① 接口地址 Base URL：以 https:// 开头"
+    echo "  ① 接口地址 Base URL：以 http:// 或 https:// 开头"
     echo "  ② 密钥 Token：通常以 sk- 开头"
     echo "  ③ 模型名 Model：例如 claude-sonnet-4-5"
     echo
@@ -152,17 +166,20 @@ ask_settings() {
         echo "------------------------------------------"
         echo "第 1 步 / 共 3 步：接口地址（Base URL）"
         echo "------------------------------------------"
-        echo "粘贴服务商给你的地址，例如："
+        echo "粘贴服务商给你的地址，支持 http:// 或 https://，例如："
         echo "  https://api.example.com"
         printf 'Base URL: '
         read -r URL
+        URL=$(printf '%s' "$URL" | tr -d ' \r\n\t')
         [ "$URL" = "0" ] && { echo "已取消，返回菜单。"; return 1; }
         case "$URL" in
-            "") echo "❌ 不能为空。请粘贴接口地址；没有的话先去服务商后台复制。"; continue ;;
-            https://*) ;;
-            *) echo "❌ 地址必须以 https:// 开头，例如 https://api.example.com"; continue ;;
+            "") echo "❌ 地址不能为空。请粘贴服务商给的接口地址；没有的话先去服务商后台复制。"; continue ;;
+            http://*|https://*) ;;
+            *://*) echo "❌ 只支持 http:// 或 https:// 开头的地址，请检查是不是复制错了。"; continue ;;
+            *.*) URL="https://$URL"; echo "（已自动补全为 $URL）" ;;
+            *) echo "❌ 地址格式不对。它应该像 https://api.example.com 或 http://api.example.com"; continue ;;
         esac
-        valid_json_text "$URL" || { echo "❌ 地址里不能有引号或反斜杠，请重新粘贴。"; continue; }
+        valid_json_text "$URL" || { echo "❌ 地址里有引号、反斜杠或换行，请重新复制。"; continue; }
         break
     done
 
@@ -178,9 +195,10 @@ ask_settings() {
         read -r TOKEN
         stty echo 2>/dev/null
         echo
+        TOKEN=$(printf '%s' "$TOKEN" | tr -d ' \r\n\t')
         [ "$TOKEN" = "0" ] && { echo "已取消，返回菜单。"; return 1; }
         [ -n "$TOKEN" ] || { echo "❌ 密钥不能为空。请粘贴后按回车；输入 0 可返回菜单。"; continue; }
-        valid_json_text "$TOKEN" || { echo "❌ 密钥里有不支持的特殊字符，请确认复制完整。"; continue; }
+        valid_json_text "$TOKEN" || { echo "❌ 密钥里有引号或反斜杠，可能是复制不完整，请重新复制。"; continue; }
         break
     done
 
@@ -194,9 +212,10 @@ ask_settings() {
         echo "不确定的话可以问服务商，或先填这个再试。"
         printf '模型名: '
         read -r MODEL
+        MODEL=$(printf '%s' "$MODEL" | tr -d ' \r\n\t')
         [ "$MODEL" = "0" ] && { echo "已取消，返回菜单。"; return 1; }
         [ -n "$MODEL" ] || { echo "❌ 模型名不能为空；输入 0 可返回菜单。"; continue; }
-        valid_json_text "$MODEL" || { echo "❌ 模型名里有不支持的特殊字符，请检查。"; continue; }
+        valid_json_text "$MODEL" || { echo "❌ 模型名里有引号或反斜杠，请检查后重新输入。"; continue; }
         break
     done
 
@@ -213,7 +232,13 @@ ask_settings() {
   }
 }
 EOF
-    mv "$CONF/settings.json.tmp" "$CONF/settings.json"
+    if ! mv "$CONF/settings.json.tmp" "$CONF/settings.json" 2>/dev/null; then
+        echo
+        echo "❌ 保存配置失败：无法写入 $CONF/settings.json。"
+        echo "   可能原因：存储空间不足，或 App 没有存储权限。"
+        echo "   请清理空间或检查权限后重试；输入 0 可返回菜单。"
+        return 1
+    fi
     chmod 600 "$CONF/settings.json" 2>/dev/null
     echo
     echo "✅ 配置已保存。"
@@ -285,6 +310,11 @@ EOF
 }
 
 start_claude() {
+    if [ ! -x "$PREFIX/bin/cc-claude" ]; then
+        echo "❌ 启动失败：找不到 Claude Code 程序。"
+        echo "   请卸载后重新安装 App，或重新下载安装包覆盖安装。"
+        return 1
+    fi
     seed_notes
     export CLAUDE_CONFIG_DIR="$CONF"
     export ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_MODEL
@@ -307,6 +337,11 @@ start_claude() {
 
 if configured; then
     start_claude "$@"
+fi
+
+if [ -f "$CONF/settings.json" ] && ! configured; then
+    echo
+    echo "⚠️  检测到配置文件不完整或已损坏（缺少接口地址或密钥），请重新配置。"
 fi
 
 while :; do
