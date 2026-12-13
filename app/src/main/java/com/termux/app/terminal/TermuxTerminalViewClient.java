@@ -198,7 +198,11 @@ public class TermuxTerminalViewClient extends TermuxTerminalViewClientBase {
             }
         }
 
-        if (!term.isMouseTrackingActive() && !e.isFromSource(InputDevice.SOURCE_MOUSE)) {
+        // Claude Code enables mouse tracking, which used to suppress the soft
+        // keyboard on tap. A finger tap on the terminal should always be able
+        // to summon the keyboard; the click is still delivered to the running
+        // program by the gesture handler.
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE)) {
             if (!KeyboardUtils.areDisableSoftKeyboardFlagsSet(mActivity))
                 KeyboardUtils.showSoftKeyboard(mActivity, mActivity.getTerminalView());
             else
