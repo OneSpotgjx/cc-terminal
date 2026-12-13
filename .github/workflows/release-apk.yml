@@ -7,6 +7,14 @@ on:
         description: Version name without leading v (e.g. 0.1.0)
         required: true
         type: string
+      claude:
+        description: Claude Code package version (285 = zh-cn patched)
+        required: true
+        default: "2.1.285"
+        type: choice
+        options:
+          - "2.1.285"
+          - "2.1.345"
 
 permissions:
   contents: write
@@ -82,11 +90,11 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ${{ runner.temp }}/claude.tgz
-          key: claude-code-linux-arm64-2.1.285
+          key: claude-code-linux-arm64-${{ inputs.claude }}
 
       - name: Fetch the Claude Code binary
         env:
-          CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.285.tgz
+          CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-${{ inputs.claude }}.tgz
         run: |
           set -euo pipefail
           if [ ! -s "$RUNNER_TEMP/claude.tgz" ]; then
@@ -102,6 +110,7 @@ jobs:
           ls -l app/src/main/assets/claude
 
       - name: Apply claude-code-zh-cn patch
+        if: inputs.claude == '2.1.285'
         env:
           ZH_CN_REF: v2.23.0
         run: |
