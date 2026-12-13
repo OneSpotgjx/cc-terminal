@@ -137,33 +137,68 @@ valid_json_text() {
 ask_settings() {
     echo
     echo "=========================================="
-    echo "        CC Terminal · Claude Code"
+    echo "     Claude Code · 配置向导（共 3 步）"
     echo "=========================================="
-    echo "请填写 Anthropic 兼容中转服务的配置。"
-    echo "注意：配置保存在 $CONF/settings.json，"
-    echo "共享存储上的文件可能被其他应用读取。"
+    echo "开始前请准备好这 3 样东西（在 API 服务商后台都能找到）："
+    echo "  ① 接口地址 Base URL：以 https:// 开头"
+    echo "  ② 密钥 Token：通常以 sk- 开头"
+    echo "  ③ 模型名 Model：例如 claude-sonnet-4-5"
+    echo
+    echo "小提示：密钥只保存在本机，不会上传到别处。"
+    echo "        任何一步输入 0 都可以返回菜单。"
     echo
 
-    printf 'Base URL (https://...): '
-    read -r URL
-    case "$URL" in
-        https://*) ;;
-        *) echo "必须以 https:// 开头"; return 1 ;;
-    esac
-    valid_json_text "$URL" || { echo "URL 含有非法字符"; return 1; }
+    while :; do
+        echo "------------------------------------------"
+        echo "第 1 步 / 共 3 步：接口地址（Base URL）"
+        echo "------------------------------------------"
+        echo "粘贴服务商给你的地址，例如："
+        echo "  https://api.example.com"
+        printf 'Base URL: '
+        read -r URL
+        [ "$URL" = "0" ] && { echo "已取消，返回菜单。"; return 1; }
+        case "$URL" in
+            "") echo "❌ 不能为空。请粘贴接口地址；没有的话先去服务商后台复制。"; continue ;;
+            https://*) ;;
+            *) echo "❌ 地址必须以 https:// 开头，例如 https://api.example.com"; continue ;;
+        esac
+        valid_json_text "$URL" || { echo "❌ 地址里不能有引号或反斜杠，请重新粘贴。"; continue; }
+        break
+    done
 
-    printf 'API Token: '
-    stty -echo 2>/dev/null
-    read -r TOKEN
-    stty echo 2>/dev/null
-    echo
-    [ -n "$TOKEN" ] || { echo "Token 不能为空"; return 1; }
-    valid_json_text "$TOKEN" || { echo "Token 含有非法字符"; return 1; }
+    while :; do
+        echo
+        echo "------------------------------------------"
+        echo "第 2 步 / 共 3 步：密钥（Token）"
+        echo "------------------------------------------"
+        echo "粘贴服务商给你的密钥。输入时屏幕上不会显示，"
+        echo "这是正常现象；粘贴后直接按回车。"
+        printf 'Token: '
+        stty -echo 2>/dev/null
+        read -r TOKEN
+        stty echo 2>/dev/null
+        echo
+        [ "$TOKEN" = "0" ] && { echo "已取消，返回菜单。"; return 1; }
+        [ -n "$TOKEN" ] || { echo "❌ 密钥不能为空。请粘贴后按回车；输入 0 可返回菜单。"; continue; }
+        valid_json_text "$TOKEN" || { echo "❌ 密钥里有不支持的特殊字符，请确认复制完整。"; continue; }
+        break
+    done
 
-    printf '模型名 (例如 claude-sonnet-4-5): '
-    read -r MODEL
-    [ -n "$MODEL" ] || { echo "模型名不能为空"; return 1; }
-    valid_json_text "$MODEL" || { echo "模型名含有非法字符"; return 1; }
+    while :; do
+        echo
+        echo "------------------------------------------"
+        echo "第 3 步 / 共 3 步：模型名（Model）"
+        echo "------------------------------------------"
+        echo "填写服务商提供的模型名称，例如："
+        echo "  claude-sonnet-4-5"
+        echo "不确定的话可以问服务商，或先填这个再试。"
+        printf '模型名: '
+        read -r MODEL
+        [ "$MODEL" = "0" ] && { echo "已取消，返回菜单。"; return 1; }
+        [ -n "$MODEL" ] || { echo "❌ 模型名不能为空；输入 0 可返回菜单。"; continue; }
+        valid_json_text "$MODEL" || { echo "❌ 模型名里有不支持的特殊字符，请检查。"; continue; }
+        break
+    done
 
     umask 077
     cat > "$CONF/settings.json.tmp" <<EOF
@@ -180,7 +215,9 @@ ask_settings() {
 EOF
     mv "$CONF/settings.json.tmp" "$CONF/settings.json"
     chmod 600 "$CONF/settings.json" 2>/dev/null
-    echo "已保存：$CONF/settings.json"
+    echo
+    echo "✅ 配置已保存。"
+    echo "正在启动 Claude Code，首次启动可能需要约 1 分钟…"
     return 0
 }
 
@@ -260,7 +297,7 @@ start_claude() {
     fi
     cd "$CC_HOME/workspace" 2>/dev/null || cd "$HOME"
     echo "启动 Claude Code…（输入 /exit 退出）"
-    MODE=$(tr -d ' \r\n' < "$CC_HOME/.claude/.cc-permission-mode" 2>/dev/null)
+    MODE=$(cat "$CC_HOME/.claude/.cc-permission-mode" 2>/dev/null | tr -d ' \r\n')
     if [ "$MODE" = "bypass" ]; then
         echo "⚠️ 权限模式：bypass（跳过所有确认）"
         exec "$PREFIX/bin/cc-claude" --permission-mode bypassPermissions "$@"
@@ -274,15 +311,22 @@ fi
 
 while :; do
     echo
-    echo "1) 配置 API（Base URL / Token / 模型）"
-    echo "2) 进入 shell"
-    echo "3) 退出"
+    echo "=========================================="
+    echo "     Claude Code · 初次使用"
+    echo "=========================================="
+    echo "这个 App 让你在手机上直接使用 Claude Code。"
+    echo "首次使用只需配置一次 API，之后打开 App 就会直接进入。"
+    echo
+    echo "请选择："
+    echo "  1) 开始配置（推荐，直接按回车即可）"
+    echo "  2) 进入命令行（高级用户，输入 exit 返回这里）"
+    echo "  3) 退出"
     printf '选择 [1]: '
     read -r choice
     case "${choice:-1}" in
         1) ask_settings && start_claude "$@" ;;
         2) echo "输入 exit 可返回本菜单"; "$PREFIX/bin/bash" -l ;;
         3) exit 0 ;;
-        *) echo "请输入 1-3" ;;
+        *) echo "❌ 请输入 1、2 或 3（直接回车 = 1）" ;;
     esac
 done
