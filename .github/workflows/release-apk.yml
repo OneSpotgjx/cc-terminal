@@ -4,17 +4,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: Version name without leading v (e.g. 0.1.0)
+        description: Version name without leading v (e.g. 1.2.10); zh APK becomes <version>-zh
         required: true
         type: string
-      claude:
-        description: Claude Code package version (285 = zh-cn patched)
-        required: true
-        default: "2.1.285"
-        type: choice
-        options:
-          - "2.1.285"
-          - "2.1.345"
 
 permissions:
   contents: write
@@ -86,22 +78,29 @@ jobs:
             --out app/src/main/cpp/bootstrap-aarch64.zip
           ls -l app/src/main/cpp/bootstrap-aarch64.zip
 
-      - name: Cache the Claude Code package
+      - name: Cache the native Claude Code package
         uses: actions/cache@v4
         with:
-          path: ${{ runner.temp }}/claude.tgz
-          key: claude-code-linux-arm64-${{ inputs.claude }}
+          path: ${{ runner.temp }}/claude-native.tgz
+          key: claude-code-linux-arm64-2.1.345
 
-      - name: Fetch the Claude Code binary
+      - name: Cache the zh Claude Code package
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/claude-zh.tgz
+          key: claude-code-linux-arm64-2.1.285
+
+      - name: Stage the native Claude Code binary (2.1.345)
         env:
-          CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-${{ inputs.claude }}.tgz
+          CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.345.tgz
         run: |
           set -euo pipefail
-          if [ ! -s "$RUNNER_TEMP/claude.tgz" ]; then
-            curl -fL --retry 3 -o "$RUNNER_TEMP/claude.tgz" "$CLAUDE_PKG_URL"
+          if [ ! -s "$RUNNER_TEMP/claude-native.tgz" ]; then
+            curl -fL --retry 3 -o "$RUNNER_TEMP/claude-native.tgz" "$CLAUDE_PKG_URL"
           fi
+          rm -rf "$RUNNER_TEMP/claude-pkg"
           mkdir -p "$RUNNER_TEMP/claude-pkg"
-          tar -xzf "$RUNNER_TEMP/claude.tgz" -C "$RUNNER_TEMP/claude-pkg"
+          tar -xzf "$RUNNER_TEMP/claude-native.tgz" -C "$RUNNER_TEMP/claude-pkg"
           bin=$(find "$RUNNER_TEMP/claude-pkg" -type f -size +50M | head -n1)
           [ -n "$bin" ] || { echo "claude binary not found in package"; find "$RUNNER_TEMP/claude-pkg" -maxdepth 3 -type f; exit 1; }
           mkdir -p app/src/main/assets
@@ -109,8 +108,61 @@ jobs:
           chmod 644 app/src/main/assets/claude
           ls -l app/src/main/assets/claude
 
+      - name: Build native release APK
+        env:
+          TERMUX_APP_VERSION_NAME: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:assembleRelease
+
+      - name: Decode signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?missing ANDROID_KEYSTORE_BASE64}"
+          umask 077
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
+
+      - name: Sign native APK
+        env:
+          STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+          VERSION_NAME: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          in=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n1)
+          [ -n "$in" ] || { echo "release APK not found"; find app/build/outputs -name '*.apk'; exit 1; }
+          bt="$ANDROID_HOME/build-tools/36.0.0"
+          out="$RUNNER_TEMP/cc-terminal-$VERSION_NAME-arm64.apk"
+          "$bt/zipalign" -p 4 "$in" "$RUNNER_TEMP/aligned-native.apk"
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
+            --out "$out" "$RUNNER_TEMP/aligned-native.apk"
+          "$bt/apksigner" verify --print-certs "$out"
+          ( cd "$RUNNER_TEMP" && sha256sum "$(basename "$out")" ) > "$RUNNER_TEMP/SHA256SUMS"
+          cat "$RUNNER_TEMP/SHA256SUMS"
+
+      - name: Stage the zh Claude Code binary (2.1.285)
+        env:
+          CLAUDE_PKG_URL: https://registry.npmjs.org/@anthropic-ai/claude-code-linux-arm64/-/claude-code-linux-arm64-2.1.285.tgz
+        run: |
+          set -euo pipefail
+          if [ ! -s "$RUNNER_TEMP/claude-zh.tgz" ]; then
+            curl -fL --retry 3 -o "$RUNNER_TEMP/claude-zh.tgz" "$CLAUDE_PKG_URL"
+          fi
+          rm -rf "$RUNNER_TEMP/claude-pkg"
+          mkdir -p "$RUNNER_TEMP/claude-pkg"
+          tar -xzf "$RUNNER_TEMP/claude-zh.tgz" -C "$RUNNER_TEMP/claude-pkg"
+          bin=$(find "$RUNNER_TEMP/claude-pkg" -type f -size +50M | head -n1)
+          [ -n "$bin" ] || { echo "claude binary not found in package"; find "$RUNNER_TEMP/claude-pkg" -maxdepth 3 -type f; exit 1; }
+          cp "$bin" app/src/main/assets/claude
+          chmod 644 app/src/main/assets/claude
+          ls -l app/src/main/assets/claude
+
       - name: Apply claude-code-zh-cn patch
-        if: inputs.claude == '2.1.285'
         env:
           ZH_CN_REF: v2.23.0
         run: |
@@ -123,44 +175,36 @@ jobs:
           NODE_PATH="$RUNNER_TEMP/lief/node_modules" \
             node tooling/patch-claude-zh.js "$RUNNER_TEMP/zh-cn" app/src/main/assets/claude
 
-      - name: Build release APK
+      - name: Build zh release APK
         env:
-          TERMUX_APP_VERSION_NAME: ${{ inputs.version }}
+          TERMUX_APP_VERSION_NAME: ${{ inputs.version }}-zh
         run: |
           set -euo pipefail
-          chmod +x gradlew
           ./gradlew --no-daemon :app:assembleRelease
 
-      - name: Sign APK
+      - name: Sign zh APK
         env:
-          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           STORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
           VERSION_NAME: ${{ inputs.version }}
         run: |
           set -euo pipefail
-          : "${KEYSTORE_BASE64:?missing ANDROID_KEYSTORE_BASE64}"
-          store="$RUNNER_TEMP/release.jks"
-          umask 077
-          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$store"
-
           in=$(find app/build/outputs/apk/release -maxdepth 1 -name '*.apk' | head -n1)
           [ -n "$in" ] || { echo "release APK not found"; find app/build/outputs -name '*.apk'; exit 1; }
           bt="$ANDROID_HOME/build-tools/36.0.0"
-          out="$RUNNER_TEMP/cc-terminal-$VERSION_NAME-arm64.apk"
-          "$bt/zipalign" -p 4 "$in" "$RUNNER_TEMP/aligned.apk"
-          "$bt/apksigner" sign --ks "$store" --ks-key-alias "$KEY_ALIAS" \
+          out="$RUNNER_TEMP/cc-terminal-$VERSION_NAME-zh-arm64.apk"
+          "$bt/zipalign" -p 4 "$in" "$RUNNER_TEMP/aligned-zh.apk"
+          "$bt/apksigner" sign --ks "$RUNNER_TEMP/release.jks" --ks-key-alias "$KEY_ALIAS" \
             --ks-pass env:STORE_PASSWORD --key-pass env:KEY_PASSWORD \
-            --out "$out" "$RUNNER_TEMP/aligned.apk"
+            --out "$out" "$RUNNER_TEMP/aligned-zh.apk"
           "$bt/apksigner" verify --print-certs "$out"
-          ( cd "$(dirname "$out")" && sha256sum "$(basename "$out")" ) > "$RUNNER_TEMP/SHA256SUMS"
+          ( cd "$RUNNER_TEMP" && sha256sum "$(basename "$out")" ) >> "$RUNNER_TEMP/SHA256SUMS"
           cat "$RUNNER_TEMP/SHA256SUMS"
-          echo "OUT=$out" >> "$GITHUB_ENV"
 
       - name: Remove signing key
         if: always()
-        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned.apk"
+        run: rm -f "$RUNNER_TEMP/release.jks" "$RUNNER_TEMP/aligned-native.apk" "$RUNNER_TEMP/aligned-zh.apk"
 
       - uses: actions/upload-artifact@v4
         with:
@@ -178,9 +222,14 @@ jobs:
         run: |
           set -euo pipefail
           tag="v$VERSION_NAME"
+          native="$RUNNER_TEMP/cc-terminal-$VERSION_NAME-arm64.apk"
+          zh="$RUNNER_TEMP/cc-terminal-$VERSION_NAME-zh-arm64.apk"
+          sums="$RUNNER_TEMP/SHA256SUMS"
           if gh release view "$tag" -R "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            gh release upload "$tag" "$OUT" "$RUNNER_TEMP/SHA256SUMS" --clobber -R "$GITHUB_REPOSITORY"
+            gh release upload "$tag" "$native" "$zh" "$sums" --clobber -R "$GITHUB_REPOSITORY"
           else
-            gh release create "$tag" "$OUT" "$RUNNER_TEMP/SHA256SUMS" \
-              --title "CC Terminal $VERSION_NAME" --notes "Automated build" -R "$GITHUB_REPOSITORY"
+            gh release create "$tag" "$native" "$zh" "$sums" \
+              --title "CC Terminal $VERSION_NAME" \
+              --notes "Automated build: native Claude 2.1.345 and zh-cn patched Claude 2.1.285" \
+              -R "$GITHUB_REPOSITORY"
           fi
